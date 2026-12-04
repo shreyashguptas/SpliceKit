@@ -95,11 +95,22 @@ def _connected_table_lines(connected):
             f"{_fmt_secs(_time_seconds(c, 'startTime'))} "
             f"{_fmt_secs(_time_seconds(c, 'endTime'))} "
             f"{(dur_s if dur_s is not None else 0.0):>9.3f}s "
-            f"{c.get('parentIndex', '?'):>6} "
+            f"{_parent_cell(c):>6} "
             f"{'*' if c.get('selected') else ' ':>4} "
             f"{c.get('handle', '')}{_container_tag(c)}"
         )
+    if any(c.get("disconnected") for c in ordered):
+        lines.append("  free = disconnected (Final Cut Pro 13's Disconnect/Reconnect Clip): stays in "
+                     "place on the storyline instead of moving with a clip")
     return lines
+
+
+def _parent_cell(c):
+    """The Parent column: the spine index a connected clip is attached to, or "free" for
+    one Final Cut Pro 13 disconnected (attached to the storyline itself)."""
+    if c.get("disconnected"):
+        return "free"
+    return c.get("parentIndex", "?")
 
 
 def _marker_table_lines(markers):

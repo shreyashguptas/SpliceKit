@@ -57,7 +57,7 @@ walks connected titles on the timeline and checks text/fontSize against the expe
 
 - `set_caption_words(words)` — supply words with timing yourself (for example from an SRT
   file or another transcription service); this bypasses transcription.
-- `generate_native_captions(grouping="word", language="en", format="ITT")` and
+- `generate_native_captions(grouping="word", language="en", format="SRT")` and
   `verify_native_captions()` — FCP's native captions with word-level timing, and a check of
   what landed in the caption lane.
 - `remove_captions(native=True, dry_run=False)` — delete caption items from the open

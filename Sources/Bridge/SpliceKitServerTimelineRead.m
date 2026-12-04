@@ -409,7 +409,11 @@ void SpliceKit_collectConnectedItems(id item,
     // Descend into containedItems only for connected storylines / non-video collections.
     BOOL itemIsConnectedStoryline = SpliceKit_boolForSelector(item, @"isConnectedStoryline");
     BOOL itemHasVideo = SpliceKit_boolForSelector(item, @"hasVideo");
-    BOOL walkContained = itemIsConnectedStoryline || (!itemHasVideo && SpliceKit_mixerIsCollectionLike(item));
+    // The spine collection itself (walked for Final Cut Pro 13's disconnected clips) holds
+    // the primary storyline in containedItems: never list those as connected items, even
+    // in an audio-only project where it has no video.
+    BOOL walkContained = (item != primaryObj) &&
+        (itemIsConnectedStoryline || (!itemHasVideo && SpliceKit_mixerIsCollectionLike(item)));
     NSArray *contained = nil;
     SEL containedSel = NSSelectorFromString(@"containedItems");
     if (walkContained && [item respondsToSelector:containedSel]) {
@@ -922,6 +926,38 @@ static NSDictionary *SpliceKit_handleTimelineGetDetailedStateBody(NSDictionary *
                                                             connectedLimit,
                                                             connectedMaxDepth);
                             spineIndex++;
+                        }
+                        // Final Cut Pro 13's Disconnect Clip (Clip > Disconnect/Reconnect
+                        // Clip) leaves a clip where it is but anchors it to the primary
+                        // storyline itself instead of a clip in it. Those live in the
+                        // spine collection's own anchoredItems: parentIndex -1.
+                        NSUInteger beforeDisconnected = connectedItems.count;
+                        SpliceKit_collectConnectedItems(primaryObj,
+                                                        primaryObj,
+                                                        primaryObj,
+                                                        0.0,
+                                                        YES,
+                                                        YES,
+                                                        0.0,
+                                                        SpliceKit_storeHandle(primaryObj),
+                                                        -1,
+                                                        0,
+                                                        0,
+                                                        selectedSet,
+                                                        includeRoles,
+                                                        connectedItems,
+                                                        walkMarkers,
+                                                        walkVisited,
+                                                        connectedLimit,
+                                                        connectedMaxDepth);
+                        for (NSUInteger i = beforeDisconnected; i < connectedItems.count; i++) {
+                            id entry = connectedItems[i];
+                            if ([entry isKindOfClass:[NSMutableDictionary class]] &&
+                                [entry[@"parentIndex"] integerValue] == -1 &&
+                                [entry[@"depth"] integerValue] == 0 &&
+                                [entry[@"relation"] isEqual:@"anchored"]) {
+                                entry[@"disconnected"] = @YES;
+                            }
                         }
                     }
                     state[@"connectedItems"] = connectedItems;

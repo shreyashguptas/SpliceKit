@@ -695,7 +695,15 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
     [self detectTimelineProperties];
 
     NSString *lang = language ?: @"en";
-    NSString *fmt = format ?: @"ITT";
+    // The caption format names the caption role ("SRT.en", "ITT.en", "CEA608.en").
+    // SRT is Final Cut Pro 13's default for new captions. It used to be read and then
+    // ignored: every caption came out ITT whatever was asked for.
+    NSString *fmt = [(format.length ? format : @"SRT") uppercaseString];
+    if ([fmt isEqualToString:@"CEA-608"] || [fmt isEqualToString:@"608"]) fmt = @"CEA608";
+    if (![@[@"SRT", @"ITT", @"CEA608"] containsObject:fmt]) {
+        return @{@"error": [NSString stringWithFormat:
+            @"Unknown caption format '%@'. Use SRT, ITT or CEA608.", format]};
+    }
     int fdN = self.fdNum, fdD = self.fdDen;
 
     // Build FCPXML with <caption> elements — FCP's native subtitle format.
@@ -713,8 +721,13 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
     NSString *tempName = [NSString stringWithFormat:@"%@ %u",
         kCaptionImportProjectPrefix, (unsigned)(arc4random() % 10000)];
 
-    // Caption role string: "ITT.en" format
-    NSString *captionRole = [NSString stringWithFormat:@"ITT.%@", lang];
+    // Caption role, as Final Cut Pro writes it: "<role name>?captionFormat=<format>.<lang>",
+    // e.g. "CEA-608?captionFormat=CEA608.en". A bare "ITT.en" is read as a role named
+    // "ITT" in FCP's default format: it only came out ITT on 12.x because ITT was the
+    // default there; on 13 it comes out SRT (checked against FCP 13's own export).
+    NSDictionary *roleNames = @{@"ITT": @"iTT", @"SRT": @"SRT", @"CEA608": @"CEA-608"};
+    NSString *captionRole = [NSString stringWithFormat:@"%@?captionFormat=%@.%@",
+                             roleNames[fmt] ?: fmt, fmt, lang];
 
     NSMutableString *xml = [NSMutableString string];
     [xml appendString:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"];
@@ -744,7 +757,7 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
         NSString *durStr = SpliceKitCaption_durRational(MAX(seg.duration, 0.04), fdN, fdD);
 
         // <caption> uses offset (position in parent), duration, and lane.
-        // The role uses "ITT.lang" format. No start= needed (defaults to 0s).
+        // The role names the caption format (see captionRole). No start= needed (defaults to 0s).
         // Text is plain (no text-style ref needed for simple captions).
         [xml appendFormat:@"                            <caption lane=\"1\" offset=\"%@\" "
             @"name=\"%@\" duration=\"%@\" role=\"%@\">\n",

@@ -145,7 +145,8 @@ def list_titles(kind: str = "all", filter: str = "", category: str = "", theme: 
     for it in items[:_LIST_LIMIT]:
         where = " / ".join(x for x in (it.get("category"), it.get("theme")) if x)
         shared = "  (name shared: use theme or effect_id)" if it.get("nameIsShared") else ""
-        lines.append(f"  {it.get('kind'):9s} {where}  {it.get('name')}  effect_id={it.get('effectID')}{shared}")
+        download = "  [needs download in Final Cut Pro]" if it.get("downloadRequired") else ""
+        lines.append(f"  {it.get('kind'):9s} {where}  {it.get('name')}  effect_id={it.get('effectID')}{shared}{download}")
     if len(items) > _LIST_LIMIT:
         lines.append(f"  ... and {len(items) - _LIST_LIMIT} more: narrow with filter, category or theme")
     return "\n".join(lines)

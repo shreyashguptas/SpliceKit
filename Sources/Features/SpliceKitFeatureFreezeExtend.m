@@ -29,6 +29,16 @@ static BOOL sFreezeExtendUseFreezeFramesForCurrentAlert = NO;
 // that wanted it whenever no alert came (add_transition to all clips, the direct
 // addTransitionsDirect action), and every later NSAlert in Final Cut Pro was then
 // answered 0 without being shown -- a timeline delete was cancelled that way.
+// Final Cut Pro 13 answers a missing-media transition differently: no alert before
+// the edit (displayTransitionAvailableMediaAlertDialog: is gone). It overlaps (ripple
+// trims) the clips at once and then asks "Clips were trimmed to create the transition."
+// with Keep Transition / Remove Transition, a moment after the edit returns. That one
+// alert is answered for a short while after the block, and only that alert, so an
+// unrelated alert is never answered unseen. Do not force transitionOverlapType 2 up
+// front: on 13 it overlaps the clips even when they have enough media (checked live).
+static CFAbsoluteTime sTransitionAutoTrimAnswerUntil = 0;
+static const CFTimeInterval kTransitionAutoTrimAnswerWindow = 3.0;
+
 void SpliceKit_withTransitionAlertAutoAccept(void (^block)(void)) {
     BOOL wasArmed = sFreezeExtendPendingAutoAccept;
     sFreezeExtendPendingAutoAccept = YES;
@@ -38,6 +48,7 @@ void SpliceKit_withTransitionAlertAutoAccept(void (^block)(void)) {
     } @finally {
         sFreezeExtendPendingAutoAccept = wasArmed;
         if (!wasArmed) sFreezeExtendUseFreezeFramesForCurrentAlert = NO;
+        sTransitionAutoTrimAnswerUntil = CFAbsoluteTimeGetCurrent() + kTransitionAutoTrimAnswerWindow;
     }
 }
 
@@ -342,7 +353,45 @@ static int SpliceKit_effectiveTransitionOverlapType(int overlapType, NSString *s
     return 2;
 }
 
+// Final Cut Pro's own text for one of its alerts (Flexo's FFLocalizable table).
+static NSString *SpliceKit_flexoLocalizedString(NSString *key) {
+    Class seqClass = objc_getClass("FFAnchoredSequence");
+    NSBundle *bundle = seqClass ? [NSBundle bundleForClass:seqClass] : nil;
+    NSString *text = [bundle localizedStringForKey:key value:@"" table:@"FFLocalizable"];
+    return text.length > 0 && ![text isEqualToString:key] ? text : nil;
+}
+
+// The button of `alert` titled with Flexo's text for `key`; else the one at `fallbackIndex`.
+static NSModalResponse SpliceKit_alertButtonResponse(NSAlert *alert, NSString *key, NSUInteger fallbackIndex) {
+    NSArray<NSButton *> *buttons = alert.buttons;
+    NSString *title = SpliceKit_flexoLocalizedString(key);
+    for (NSButton *button in buttons) {
+        if (title && [button.title isEqualToString:title]) return button.tag;
+    }
+    if (fallbackIndex < buttons.count) return buttons[fallbackIndex].tag;
+    return NSAlertFirstButtonReturn + (NSModalResponse)fallbackIndex;
+}
+
+static BOOL SpliceKit_isTransitionAutoTrimmedAlert(NSAlert *alert) {
+    if (![alert isKindOfClass:[NSAlert class]]) return NO;
+    NSString *message = SpliceKit_flexoLocalizedString(@"FFTransitionAutoTrimmedMessageText")
+        ?: @"Clips were trimmed to create the transition.";
+    return [alert.messageText isEqualToString:message];
+}
+
 static NSModalResponse SpliceKit_swizzled_NSAlert_runModal(id self, SEL _cmd) {
+    // Final Cut Pro 13: "Clips were trimmed to create the transition." after a
+    // SpliceKit transition call -> Keep Transition (the result 12.x gave by answering
+    // its alert before the edit).
+    if (SpliceKit_isTransitionAutoTrimmedAlert(self) &&
+        (sFreezeExtendPendingAutoAccept || CFAbsoluteTimeGetCurrent() < sTransitionAutoTrimAnswerUntil)) {
+        sTransitionAutoTrimAnswerUntil = 0;
+        NSModalResponse keep = SpliceKit_alertButtonResponse(self, @"FFTransitionAutoTrimmedDefaultButtonText", 0);
+        SpliceKit_log(@"[FreezeExtend] Answered 'Clips were trimmed to create the transition' with Keep Transition (%ld)",
+                      (long)keep);
+        return keep;
+    }
+
     // Only intercept when a freeze_extend API call is in progress.
     // All other alerts (including FCP's native transition dialog) pass through
     // completely unmodified so the user sees the original FCP behavior.
@@ -364,9 +413,16 @@ static BOOL SpliceKit_swizzled_actionAddTransitions(id self, SEL _cmd, id spineO
         @"actionAddTransitionsToSpineObjects");
     int effectiveType = SpliceKit_effectiveTransitionOverlapType(transitionOverlapType,
         @"actionAddTransitionsToSpineObjects");
-    return ((BOOL (*)(id, SEL, id, BOOL, BOOL, id, int, id *, id, BOOL, id *))
+    BOOL ok = ((BOOL (*)(id, SEL, id, BOOL, BOOL, id, int, id *, id, BOOL, id *))
         sOrigActionAddTransitions)(self, _cmd, spineObjects, before, after, effects,
             effectiveType, transitionsCreated, rootItem, reportErrors, error);
+    // *transitionsCreated is only defined on success, *error only on failure.
+    SpliceKit_log(@"[FreezeExtend] actionAddTransitions -> ok=%d overlapType=%d created=%lu error=%@",
+        ok, effectiveType,
+        (unsigned long)((ok && transitionsCreated && [*transitionsCreated respondsToSelector:@selector(count)])
+            ? [(NSArray *)*transitionsCreated count] : 0),
+        (!ok && error && *error) ? [(NSError *)*error localizedDescription] : @"none");
+    return ok;
 }
 
 static BOOL SpliceKit_swizzled_operationAddTransitions(id self, SEL _cmd, id spineObject,
@@ -395,11 +451,16 @@ static BOOL SpliceKit_swizzled_operationAddTransitionsAskedRetry(
         @"operationAddTransitionsToObjectsOnSpineObject askedRetry");
     int effectiveType = SpliceKit_effectiveTransitionOverlapType(transitionOverlapType,
         @"operationAddTransitionsToObjectsOnSpineObject askedRetry");
-    return ((BOOL (*)(id, SEL, id, id, BOOL, BOOL, id *, id, CMTime, int, id, int, int *, id *))
+    BOOL ok = ((BOOL (*)(id, SEL, id, id, BOOL, BOOL, id *, id, CMTime, int, id, int, int *, id *))
         sOrigOperationAddTransitionsAskedRetry)(self, _cmd, spineObject,
             spineObjectsToAddTransition, before, after, spineTransitionClipsCreated,
             effects, transitionDuration, effectiveType, spareTransition, reportErrors,
             askedRetry, error);
+    // *error is only defined when the call failed.
+    SpliceKit_log(@"[FreezeExtend] operationAddTransitions askedRetry -> ok=%d askedRetry=%d overlapType=%d error=%@",
+        ok, askedRetry ? *askedRetry : -1, effectiveType,
+        (!ok && error && *error) ? [(NSError *)*error localizedDescription] : @"none");
+    return ok;
 }
 
 // Helper: get all clip info from the timeline for debugging
@@ -848,6 +909,10 @@ void SpliceKit_installTransitionFreezeExtendSwizzle(void) {
         sOrigDisplayTransitionAlert = method_setImplementation(alertMethod,
             (IMP)SpliceKit_swizzled_displayTransitionAlert);
         SpliceKit_log(@"[FreezeExtend] Swizzled -[FFAnchoredSequence displayTransitionAvailableMediaAlertDialog:]");
+    } else {
+        // Final Cut Pro 13 and later: no alert before the edit; FCP overlaps the clips
+        // itself and "Clips were trimmed" is answered in runModal (Keep Transition).
+        SpliceKit_log(@"[FreezeExtend] No displayTransitionAvailableMediaAlertDialog: (FCP 13+); answering 'Clips were trimmed' instead");
     }
 
     Method runModalMethod = class_getInstanceMethod([NSAlert class], @selector(runModal));

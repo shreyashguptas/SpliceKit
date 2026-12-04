@@ -8,9 +8,43 @@ that this fork has removed.
 
 ## [Unreleased]
 
+### Final Cut Pro 13.0
+Checked against Final Cut Pro 13.0 (build 460023): `make fcp-compat` found two names gone,
+and the full live tool sweep passes on the new release.
+- **The patched copy starts again.** Final Cut Pro 13 asks iCloud for its new cloud content
+  library at launch (`PMLCloudContent`), and CloudKit kills a re-signed app that asks
+  (SIGTRAP: it has no iCloud entitlement, and macOS refuses a self-signed app that claims
+  one). SpliceKit now answers CloudKit itself in that case, the way it answers a Mac with no
+  iCloud account (`Sources/Core/SpliceKitCloudKitOffline.m`, `tests/test_cloudkit_offline.py`).
+- **Never signs with a revoked certificate.** When Xcode replaces an Apple Development
+  certificate, the old one stays in the keychain marked revoked, and `make install` signed
+  with it. macOS then treats the app as malware and moves it to the Trash ("Malware Blocked
+  and Moved to Trash"). Revoked and expired certificates are skipped now, and a signature
+  that still reports one is redone ad hoc (`scripts/sign-app.sh`, `tests/test_sign_identity.py`).
+- **Transitions on 13.** Final Cut Pro 13 no longer asks before a transition that has no
+  spare media: it overlaps the clips and then asks "Clips were trimmed to create the
+  transition." `apply_transition` and `apply_transition_to_all_clips` answer Keep Transition
+  (that alert only, just after their own call) instead of leaving it open, and
+  `apply_transition` no longer adds nothing right after an undo.
+- **MotionVFX.** `list_effects` shows whole effect IDs (it cut them at 40 characters) and
+  marks Final Cut Pro 13's MotionVFX placeholders `[needs download]`; `list_titles` too.
+  `apply_effect`, `add_title`, `insert_title` and `apply_transition` refuse one with an
+  explanation instead of adding a broken effect. The patched copy cannot download them (the
+  download signs in with the App Store account, which a re-signed app cannot load), but it
+  uses what Final Cut Pro's own copy downloads to ~/Movies/Motion Templates.
+- **Disconnect/Reconnect Clip.** `timeline_edit_action("toggleClipConnections")` sends 13's
+  new command, and `get_timeline_clips` lists a disconnected clip (Parent `free`); it used to
+  vanish from the list.
+- **Native captions use the format you ask for, SRT by default** (13's default). The format
+  used to be ignored, and the caption role was written as a bare "ITT.en", which Final Cut
+  Pro reads as a role named ITT in its default format: ITT on 12.x, SRT on 13. Roles are now
+  written as FCP writes them ("CEA-608?captionFormat=CEA608.en"); ITT, SRT and CEA608 each
+  checked live on 13.
+- `add_clip_to_timeline`'s pasteboard fallback uses 13's `writeAnchoredObjects:userInfo:options:`.
+
 ### Added
 - **`make install` checks your Final Cut Pro version.** `FCP_TESTED_VERSION` names the
-  release this checkout was last checked against (now 12.4, build 454072). When the App Store copy
+  release this checkout was last checked against (now 13.0, build 460023). When the App Store copy
   is a different one, `make install` and `make install-check` say so and tell you to ask
   Claude to update the repository for it; when the repository matches the App Store copy but
   the patched copy is older (it never updates itself), `make install` offers to rebuild it from

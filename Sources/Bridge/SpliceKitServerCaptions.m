@@ -882,7 +882,7 @@ NSDictionary *SpliceKit_handleNativeCaptionsGenerate(NSDictionary *params) {
     }
 
     NSString *language = params[@"language"] ?: @"en";
-    NSString *format = params[@"format"] ?: @"ITT";
+    NSString *format = params[@"format"] ?: @"SRT";   // Final Cut Pro 13's default
 
     return [panel generateNativeCaptions:language format:format];
 }

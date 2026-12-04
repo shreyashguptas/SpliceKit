@@ -86,6 +86,32 @@ class TimelineReadToolTests(FakeBridgeMixin, unittest.TestCase):
         # Parent column still points at the spine index the chain hangs from
         self.assertIn(" 1 ", nested_row)
 
+    def test_disconnected_clip_is_listed_as_free(self):
+        # Final Cut Pro 13's Disconnect Clip anchors a clip to the storyline itself
+        # (parentIndex -1); it must still be listed, labelled, at its own times.
+        def responder(method, params):
+            state = detailed_state()
+            state["connectedItems"].append({
+                "class": "FFAnchoredCollection", "name": "Free B-roll", "duration": cmtime(4.0),
+                "lane": 1, "effectiveLane": 1, "mediaType": 1, "selected": False,
+                "handle": "obj_13", "parentHandle": "obj_0", "parentIndex": -1, "depth": 0,
+                "relation": "anchored", "disconnected": True, "hasVideo": True, "hasAudio": True,
+                "isConnectedStoryline": False, "isGap": False, "isTransition": False,
+                "startTime": cmtime(2.0), "endTime": cmtime(6.0), "timeSource": "effectiveRange",
+            })
+            state["connectedCount"] = 3
+            return state
+
+        self._install_bridge(responder)
+        out = self.module.get_timeline_clips()
+        row = next(line for line in out.splitlines() if "Free B-roll" in line)
+        self.assertIn(" free ", row)
+        self.assertIn("2.00s", row)
+        self.assertIn("free = disconnected", out)
+        # Ordinary connected clips keep their spine index and no note is added for them alone
+        lower_third = next(line for line in out.splitlines() if "Lower Third" in line)
+        self.assertNotIn("free", lower_third)
+
     def test_get_timeline_clips_marks_reference_and_compound_clips(self):
         state = detailed_state()
         state["items"][0]["isReferenceClip"] = True

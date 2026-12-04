@@ -385,8 +385,13 @@ static BOOL SpliceKit_browserPrepareExplicitPasteboard(id clip,
     }
 
     if (!wroteRanges) {
+        // FCP 13 added a userInfo argument (writeAnchoredObjects:userInfo:options:);
+        // 12.x has only writeAnchoredObjects:options:.
+        SEL writeAnchoredUserInfoSel = NSSelectorFromString(@"writeAnchoredObjects:userInfo:options:");
         SEL writeAnchoredSel = NSSelectorFromString(@"writeAnchoredObjects:options:");
-        if ([ffPasteboard respondsToSelector:writeAnchoredSel]) {
+        if ([ffPasteboard respondsToSelector:writeAnchoredUserInfoSel]) {
+            wroteAnchored = ((BOOL (*)(id, SEL, id, id, id))objc_msgSend)(ffPasteboard, writeAnchoredUserInfoSel, @[clip], nil, nil);
+        } else if ([ffPasteboard respondsToSelector:writeAnchoredSel]) {
             wroteAnchored = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(ffPasteboard, writeAnchoredSel, @[clip], nil);
         }
     }

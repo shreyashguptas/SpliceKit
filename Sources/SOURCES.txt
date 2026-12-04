@@ -3,6 +3,7 @@
 # order (load-time constructors run in this order). Blank lines and # comments ignored.
 
 Core/SpliceKit.m
+Core/SpliceKitCloudKitOffline.m
 Bridge/SpliceKitOTIO.m
 Core/SpliceKitMenus.m
 Timeline/SpliceKitDualTimeline.m

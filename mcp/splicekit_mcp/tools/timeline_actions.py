@@ -38,7 +38,7 @@ TIMELINE_EDIT_ACTIONS = {
     "clearRange", "setClipRange", "solo", "disable", "createCompoundClip",
     "autoReframe", "synchronizeClips", "openClip", "renameClip",
     "addToSoloedClips", "referenceNewParentClip", "changeDuration",
-    "createStoryline", "liftFromPrimaryStoryline", "createAudition",
+    "createStoryline", "liftFromPrimaryStoryline", "toggleClipConnections", "createAudition",
     "finalizeAudition", "nextAuditionPick", "previousAuditionPick",
     "addCaption", "createMulticamClip", "addKeywordGroup1", "addKeywordGroup2",
     "addKeywordGroup3", "addKeywordGroup4", "addKeywordGroup5",
@@ -123,7 +123,8 @@ def timeline_action(action: str, dry_run: bool = False) -> str:
                 breakApartClipItems, removeEffects, synchronizeClips, openClip,
                 renameClip, addToSoloedClips, referenceNewParentClip, changeDuration
       Storyline: createStoryline, liftFromPrimaryStoryline,
-                 overwriteToPrimaryStoryline, collapseToConnectedStoryline
+                 overwriteToPrimaryStoryline, collapseToConnectedStoryline,
+                 toggleClipConnections (FCP 13: Disconnect/Reconnect Clip)
       Audition: createAudition, finalizeAudition, nextAuditionPick, previousAuditionPick
       Captions: addCaption, splitCaption, resolveOverlaps
       Multicam: createMulticamClip

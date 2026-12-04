@@ -174,6 +174,9 @@ NSDictionary *SpliceKit_handleTransitionsApply(NSDictionary *params) {
                 }
             }
 
+            NSDictionary *downloadError = SpliceKit_effectDownloadError(resolvedID);
+            if (downloadError) { result = downloadError; return; }
+
             // Save the current default transition
             id originalDefault = ((id (*)(id, SEL))objc_msgSend)((id)ffEffect,
                 @selector(defaultVideoTransitionEffectID));
@@ -192,6 +195,19 @@ NSDictionary *SpliceKit_handleTransitionsApply(NSDictionary *params) {
                 }
                 result = @{@"error": @"No active timeline module"};
                 return;
+            }
+
+            // Final Cut Pro 13: right after an undo, addTransition: can work from a stale
+            // idea of what is under the playhead and add nothing (actionAddTransitions is
+            // never reached). Moving the playhead off the edit by a frame and back
+            // refreshes it; the playhead ends where it was.
+            double playheadNow = SpliceKit_transitionCurrentTimeSeconds(timelineModule);
+            double oneFrame = SpliceKit_transitionFrameDurationSeconds(timelineModule);
+            if (playheadNow >= oneFrame) {
+                SpliceKit_transitionSeekToSeconds(timelineModule, playheadNow - oneFrame);
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+                SpliceKit_transitionSeekToSeconds(timelineModule, playheadNow);
+                [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
             }
 
             NSUInteger transitionsBefore = SpliceKit_transitionCount(timelineModule);
