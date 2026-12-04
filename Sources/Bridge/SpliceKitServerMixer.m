@@ -3063,6 +3063,21 @@ NSDictionary *SpliceKit_handleMixerRemoveBusEffect(NSDictionary *params) {
 }
 
 NSDictionary *SpliceKit_handleMixerOpenBusEffect(NSDictionary *params) {
+    // close: true closes the effect editor windows this opens (FFAudioEffectEditorWindow),
+    // so nothing is left for a person to close.
+    if ([params[@"close"] respondsToSelector:@selector(boolValue)] && [params[@"close"] boolValue]) {
+        __block NSUInteger closed = 0;
+        SpliceKit_executeOnMainThread(^{
+            for (NSWindow *window in [NSApp windows]) {
+                if (!window.isVisible) continue;
+                if (![NSStringFromClass([window class]) containsString:@"AudioEffectEditorWindow"]) continue;
+                [window performClose:nil];
+                if (window.isVisible) [window close];
+                closed++;
+            }
+        });
+        return @{@"status": @"ok", @"closed": @(closed)};
+    }
     NSNumber *effectIndexNumber = [params[@"effectIndex"] isKindOfClass:[NSNumber class]] ? params[@"effectIndex"] : nil;
     NSString *busEffectID = [params[@"busEffectID"] isKindOfClass:[NSString class]] ? params[@"busEffectID"] : @"";
     NSString *effectHandleParam = [params[@"effectHandle"] isKindOfClass:[NSString class]] ? params[@"effectHandle"] : @"";

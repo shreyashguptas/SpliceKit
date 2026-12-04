@@ -289,6 +289,11 @@ NSDictionary *SpliceKit_resolveEffectDescriptor(NSString *effectID,
                                                 NSString *requiredType);
 // Lowercase letters and digits only, "&" read as "and": how effect names are compared.
 NSString *SpliceKit_normalizedEffectName(NSString *name);
+// Final Cut Pro 13's cloud content (the MotionVFX library): YES while the effect is a
+// "Cloud:" placeholder whose Motion template has not been downloaded yet.
+BOOL SpliceKit_effectNeedsDownload(NSString *effectID);
+// The error for applying such an effect; nil when it is downloaded or not cloud content.
+NSDictionary *SpliceKit_effectDownloadError(NSString *effectID);
 
 #pragma mark - Defined in SpliceKitServerTitles.m
 

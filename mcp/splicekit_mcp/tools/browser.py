@@ -326,12 +326,11 @@ def paste_fcpxml(xml: str = "") -> str:
     paste-from-XML handler. Faster and cleaner than file-based import.
 
     Args:
-        xml: FCPXML content string
+        xml: FCPXML content string (required)
     """
-    params = {}
-    if xml:
-        params["xml"] = xml
-    return _call_or_error("fcpxml.pasteImport", **params)
+    if not xml:
+        return "Error: xml is required: the FCPXML to paste"
+    return _call_or_error("fcpxml.pasteImport", xml=xml)
 
 
 @splicekit_tool("stabilize_subject", DESTRUCTIVE)

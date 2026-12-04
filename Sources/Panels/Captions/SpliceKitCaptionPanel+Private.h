@@ -146,6 +146,7 @@ BOOL SpliceKitCaption_pollMainThread(BOOL (^condition)(void), double timeoutSec,
 // Implemented in SpliceKitCaptionPanel+Transcription.m, called from another file.
 @interface SpliceKitCaptionPanel (Transcription)
 - (void)performCaptionTranscription;
+- (NSArray *)collectClipInfosForSequence:(id)sequence primaryObject:(id)primaryObject errorMessage:(NSString **)errorMessageOut;
 @end
 
 // Implemented in SpliceKitCaptionPanel+Timeline.m, called from another file.

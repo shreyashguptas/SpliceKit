@@ -34,7 +34,7 @@ What to know before you rely on it:
 ## Install
 
 You need a Mac with Final Cut Pro in `/Applications` (developed against Final Cut
-Pro 12.4, which needs macOS 26.6 or newer) and about 10 GB of free disk space. Quit
+Pro 13.0, which needs macOS 26.6 or newer) and about 10 GB of free disk space. Quit
 Final Cut Pro and Claude Desktop first. Then:
 
 ```bash

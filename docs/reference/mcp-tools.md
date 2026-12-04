@@ -119,7 +119,7 @@ in their docstrings.
 | Rating | favorite, reject, unrate |
 | Range | setRangeStart, setRangeEnd, clearRange, setClipRange |
 | Clip Ops | solo, disable, createCompoundClip, autoReframe, breakApartClipItems, synchronizeClips, openClip, renameClip, addToSoloedClips, referenceNewParentClip, changeDuration |
-| Storyline | createStoryline, liftFromPrimaryStoryline, overwriteToPrimaryStoryline, collapseToConnectedStoryline |
+| Storyline | createStoryline, liftFromPrimaryStoryline, overwriteToPrimaryStoryline, collapseToConnectedStoryline, toggleClipConnections (FCP 13: Disconnect/Reconnect Clip) |
 | Audition | createAudition, finalizeAudition, nextAuditionPick, previousAuditionPick |
 | Captions | addCaption, splitCaption, resolveOverlaps |
 | Multicam | createMulticamClip |
@@ -190,7 +190,10 @@ direct_timeline_action(selector="someTimelineModuleSelector:")   # sent to FFAnc
 ## Reading the timeline
 
 - `get_timeline_clips(limit=100, include_connected=True, include_markers=True)` — everything
-  in the current timeline: spine clips, connected clips and markers, each with a handle.
+  in the current timeline: spine clips, connected clips and markers, each with a handle. A
+  clip disconnected with Final Cut Pro 13's Disconnect/Reconnect Clip
+  (`timeline_edit_action("toggleClipConnections")`) is listed with the connected clips with
+  Parent `free`: it stays in place instead of moving with a clip.
 - `analyze_timeline()` — duration, clip count, pacing stats, potential issues (short clips,
   gaps, flash frames).
 - `verify_action(description="after blade")` — capture timeline state for before/after
@@ -415,7 +418,14 @@ A floating second timeline window.
 These need a selection first (`select_clips([handle])`).
 
 - `list_effects(type="filter" | "generator" | "title" | "audio" | "all", filter="")` — the
-  effects installed in FCP, with effect IDs.
+  effects installed in FCP, with their whole effect IDs. Final Cut Pro 13's MotionVFX library
+  (mFlare 2, mFilmLook, mTracker 3D, mRotoAI, ...) is listed with `Cloud:` IDs; one marked
+  `[needs download]` is a placeholder until its template is downloaded. Only Final Cut Pro's
+  own copy can download it (the download signs in with the App Store account, which the
+  patched copy cannot load); it lands in ~/Movies/Motion Templates, which both copies share,
+  so download it there and it works here. `apply_effect`, `add_title`, `insert_title` and
+  `apply_transition` refuse a placeholder with that explanation instead of adding a broken
+  effect. `list_titles` marks them the same way.
 - `apply_effect(name="Gaussian Blur")` or `apply_effect(effectID=...)` — apply a video
   effect, generator or title to the selected clips.
 - `batch_apply_effect(name=..., clip_count=0)` — one effect on each primary-storyline clip
@@ -508,6 +518,14 @@ apply_transition(name="Cross Dissolve", freeze_extend=True)  # auto freeze-exten
 This creates freeze frames at the outgoing clip's last frame and the incoming clip's first
 frame, providing the media handles needed for the transition overlap.
 
+**Final Cut Pro 13** shows no alert before the edit. When the clips have no spare media at the
+cut, it overlaps (ripple trims) them right away, so the project gets shorter by the
+transition's length, then asks "Clips were trimmed to create the transition." with Keep
+Transition / Remove Transition. With `freeze_extend=True`, SpliceKit answers Keep Transition
+(only that alert, and only just after its own transition call); the freeze-frame dialog path
+above is 12.x only. When the clips do have spare media, the transition uses it and nothing
+is trimmed.
+
 - `apply_transition_to_all_clips()` — the default transition (Cross Dissolve) between every
   clip on the timeline.
 
@@ -532,7 +550,8 @@ applyAudioFadesDirect work on the selected clip.
   for a role fader.
 - `mixer_apply_bus_effect(effect_id="" | name="", role="", dry_run=False)` — apply an audio
   effect to a role's bus.
-- `mixer_open_bus_effect(effect_index, role="")` — open FCP's editor window for a bus effect.
+- `mixer_open_bus_effect(effect_index, role="")` — open FCP's editor window for a bus effect;
+  `mixer_open_bus_effect(close=True)` closes the open audio effect editor windows.
 - `mixer_set_bus_effect_enabled(effect_index, enabled=True, role="")` — enable or disable a
   bus effect.
 - `mixer_remove_bus_effect(effect_index, role="")` — remove a bus effect.
@@ -637,7 +656,7 @@ native captions are FCP's own caption objects.
 - `set_caption_words(words)` — supply words with timing yourself (bypasses transcription).
 - `generate_captions(style=..., position="center", animation="pop")` — styled word-by-word
   caption titles on the user's timeline; `verify_captions()` checks them.
-- `generate_native_captions(grouping="word", language="en", format="ITT")` — FCP's native
+- `generate_native_captions(grouping="word", language="en", format="SRT")` — FCP's native
   captions (FFAnchoredCaption) with word-level timing; `verify_native_captions()` lists them.
 - `remove_captions(native=True, dry_run=False)` — delete caption items from the open
   sequence (native captions, or with `native=False` the social title captions).

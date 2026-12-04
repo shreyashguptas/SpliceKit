@@ -224,7 +224,7 @@ direct_timeline_action(action="retimeSetRate", rate=0.75, ripple=True)   # any r
 ```
 seek_to_time(12.0)                                  # at or near the cut
 timeline_navigation_action("nextEdit")              # go to the edit point
-apply_transition(name="Cross Dissolve")             # freeze-extends when media handles are short
+apply_transition(name="Cross Dissolve")             # answers FCP's not-enough-media alert (FCP 13 overlaps the clips)
 ```
 
 ### Set in/out range programmatically

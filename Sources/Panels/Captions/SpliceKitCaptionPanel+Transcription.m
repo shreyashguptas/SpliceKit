@@ -17,6 +17,12 @@
         dispatch_async(dispatch_get_main_queue(), ^{ [self transcriptionFinishedWithWords:words]; });
         return;
     }
+    if (self.retranscribeWhenDone) {
+        self.retranscribeWhenDone = NO;
+        SpliceKit_log(@"[Captions] A fresh transcription was asked for while this one ran; transcribing again");
+        [self transcribeTimeline];
+        return;
+    }
     NSArray<SpliceKitTranscriptWord *> *normalizedWords =
         [self normalizedCaptionWordsFromWords:words context:@"Transcriber output"];
     @synchronized (self.mutableWords) {
@@ -43,6 +49,7 @@
 }
 
 - (void)transcriptionFailedWithError:(NSString *)error {
+    self.retranscribeWhenDone = NO;
     self.status = SpliceKitCaptionStatusError;
     self.errorMessage = error;
     dispatch_async(dispatch_get_main_queue(), ^{

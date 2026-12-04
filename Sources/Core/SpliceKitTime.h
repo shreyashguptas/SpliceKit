@@ -41,6 +41,10 @@ CMTime SpliceKit_timeFromSeconds(double seconds, int32_t timescale);
 // does not answer frameDuration.
 CMTime SpliceKit_sequenceFrameDuration(id sequence);
 
+// Where the project's first primary-storyline item starts (a project can start at a
+// timecode other than zero); zero when it cannot be read. In SpliceKitServerTimelineActions.m.
+CMTime SpliceKit_projectStartTime(id sequence);
+
 #pragma GCC visibility pop
 
 #endif /* SpliceKitTime_h */

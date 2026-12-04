@@ -1066,7 +1066,7 @@ timeline.directAction(action="resolveLaneConflicts")
 timeline.directAction(action="resolveLaneGaps")
 ```
 
-Not available through `timeline.directAction` in Final Cut Pro 12.3 (each answers with the
+Not available through `timeline.directAction` (Final Cut Pro 12.3 through 13.0; each answers with the
 reason and the tool to use instead): `setAudioPlayEnable`, `invertEffectMasks`,
 `renameDirect`, `deleteItemsInArray`, `moveClipsToTrash`, `addVariants`, `removeVariants`,
 `newProject`, `newEvent`, `analyzeAndOptimize` (their methods belong to browser, document
@@ -1122,11 +1122,13 @@ timeline_action("trimEdgeAtPlayhead")
 timeline_action("collapseToSpine")
 ```
 
-### Not available in Final Cut Pro 12.3
+### Not available as timeline commands (Final Cut Pro 12.3 through 13.0)
 
-These names are still accepted, but FCP 12.3 has no command for them (no menu item
-sends one and nothing in the responder chain implements it), so each answers with a
-"not available in this Final Cut Pro version" error:
+These names are still accepted, but Final Cut Pro has no timeline command for them (no
+menu item sends one and nothing in the responder chain implements it; checked again on
+13.0, where the tracker and audition ones live on tracker on-screen controls, tracker
+shape masks and auditions instead), so each answers with a "not available in this
+Final Cut Pro version" error:
 `retimeRateConformOpticalFlowHigh`, `resetCinematic`, `addTrackerOnSource`,
 `bakeAndRemoveOffsetChannels`, `resetOffsetChannels`, `setCaptionPlaybackEnabled`,
 `setCaptionPlaybackRoleUID`, `deleteActiveVariant`, `removeCutawayEffects`,

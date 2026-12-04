@@ -16,6 +16,93 @@
 // where all the editing magic happens.
 //
 
+// Where the project's first primary-storyline item starts (a project can start at a
+// timecode other than zero); zero when it cannot be read.
+CMTime SpliceKit_projectStartTime(id sequence) {
+    @try {
+        id primary = [sequence respondsToSelector:@selector(primaryObject)]
+            ? ((id (*)(id, SEL))objc_msgSend)(sequence, @selector(primaryObject)) : nil;
+        NSArray *items = [primary respondsToSelector:@selector(containedItems)]
+            ? ((id (*)(id, SEL))objc_msgSend)(primary, @selector(containedItems)) : nil;
+        SEL rangeSel = NSSelectorFromString(@"effectiveRangeOfObject:");
+        if ([items isKindOfClass:[NSArray class]] && items.count > 0 && [primary respondsToSelector:rangeSel]) {
+            CMTimeRange r = ((CMTimeRange (*)(id, SEL, id))STRET_MSG)(primary, rangeSel, items.firstObject);
+            if (CMTIME_IS_VALID(r.start)) return r.start;
+        }
+    } @catch (NSException *e) {}
+    return kCMTimeZero;
+}
+
+BOOL SpliceKit_deleteTimelineObjects(id sequence, NSArray *objects) {
+    if (objects.count == 0) return YES;
+    SEL deleteSel = NSSelectorFromString(@"_deleteAnchoredObjects:rootItem:preserveTime:preserveAnchors:playhead:error:");
+    id primary = [sequence respondsToSelector:@selector(primaryObject)]
+        ? ((id (*)(id, SEL))objc_msgSend)(sequence, @selector(primaryObject)) : nil;
+    if (!primary || ![sequence respondsToSelector:deleteSel]) return NO;
+    id tm = SpliceKit_getActiveTimelineModule();
+    CMTime playhead = kCMTimeZero;
+    if ([tm respondsToSelector:@selector(playheadTime)]) {
+        playhead = ((CMTime (*)(id, SEL))STRET_MSG)(tm, @selector(playheadTime));
+    }
+    NSError *error = nil;
+    BOOL ok = NO;
+    @try {
+        ok = ((BOOL (*)(id, SEL, id, id, BOOL, BOOL, CMTime *, NSError **))objc_msgSend)(
+            sequence, deleteSel, objects, primary, NO, NO, &playhead, &error);
+    } @catch (NSException *e) {
+        SpliceKit_log(@"[Delete] Deleting %lu timeline object(s) threw: %@", (unsigned long)objects.count, e.reason);
+        return NO;
+    }
+    if (!ok || error) {
+        SpliceKit_log(@"[Delete] Deleting %lu timeline object(s) failed: %@", (unsigned long)objects.count,
+                      error.localizedDescription ?: @"no reason");
+        return NO;
+    }
+    return YES;
+}
+
+id SpliceKit_preferredSequence(NSArray *candidates) {
+    if (candidates.count == 0) return nil;
+    if (candidates.count == 1) return candidates.firstObject;
+    id tm = SpliceKit_getActiveTimelineModule();
+    id open = [tm respondsToSelector:@selector(sequence)] ? ((id (*)(id, SEL))objc_msgSend)(tm, @selector(sequence)) : nil;
+    if (open && [candidates containsObject:open]) return open;
+    // A real project's primary object is a collection (the event entry's is a bare clip);
+    // of those, one with content first.
+    SEL hasItemsSel = NSSelectorFromString(@"hasContainedItems");
+    Class collectionClass = NSClassFromString(@"FFAnchoredCollection");
+    id firstCollection = nil;
+    for (id seq in candidates) {
+        id primary = [seq respondsToSelector:@selector(primaryObject)]
+            ? ((id (*)(id, SEL))objc_msgSend)(seq, @selector(primaryObject)) : nil;
+        if (!(collectionClass && [primary isKindOfClass:collectionClass])) continue;
+        if (!firstCollection) firstCollection = seq;
+        @try {
+            if ([seq respondsToSelector:hasItemsSel] && ((BOOL (*)(id, SEL))objc_msgSend)(seq, hasItemsSel)) return seq;
+        } @catch (NSException *e) {}
+    }
+    if (firstCollection) return firstCollection;
+    return candidates.firstObject;
+}
+
+void SpliceKit_pasteAtProjectStart(void) {
+    id tm = SpliceKit_getActiveTimelineModule();
+    BOOL canMove = [tm respondsToSelector:@selector(playheadTime)] &&
+                   [tm respondsToSelector:@selector(setPlayheadTime:)] &&
+                   [tm respondsToSelector:@selector(sequence)];
+    CMTime saved = kCMTimeInvalid;
+    if (canMove) {
+        saved = ((CMTime (*)(id, SEL))STRET_MSG)(tm, @selector(playheadTime));
+        id sequence = ((id (*)(id, SEL))objc_msgSend)(tm, @selector(sequence));
+        ((void (*)(id, SEL, CMTime))objc_msgSend)(tm, @selector(setPlayheadTime:),
+                                                 SpliceKit_projectStartTime(sequence));
+    }
+    [NSApp sendAction:NSSelectorFromString(@"paste:") to:nil from:nil];
+    if (canMove && CMTIME_IS_VALID(saved)) {
+        ((void (*)(id, SEL, CMTime))objc_msgSend)(tm, @selector(setPlayheadTime:), saved);
+    }
+}
+
 id SpliceKit_getActiveTimelineModule(void) {
     id editorContainer = SpliceKit_getEditorContainer();
     if (!editorContainer) return nil;
@@ -370,6 +457,8 @@ NSDictionary *SpliceKit_handleTimelineAction(NSDictionary *params) {
         @"overwriteToPrimaryStoryline": @"collapseToSpine:",
         @"createStoryline":  @"createAnchoredSpine:",
         @"collapseToConnectedStoryline": @"collapseToConnectedStoryline:",
+        // Final Cut Pro 13: Clip > Disconnect/Reconnect Clip (Option-`), on the selection
+        @"toggleClipConnections": @"toggleClipConnections:",
 
         // Timeline view
         @"zoomToFit":        @"zoomToFit:",
@@ -636,21 +725,21 @@ NSDictionary *SpliceKit_handleTimelineAction(NSDictionary *params) {
     };
 
     // Names kept for compatibility (docs, Lua) whose Final Cut Pro
-    // command is gone: no 12.3 menu item sends it and nothing in the responder chain
-    // implements it. The action* ones are FFAnchoredSequence methods that take model
+    // command is gone: no menu item sends it (12.3 through 13.0) and nothing in the
+    // responder chain implements it. The action* ones are FFAnchoredSequence methods that take model
     // objects rather than a sender, so they cannot be fired as a responder-chain action.
     // Answer with a clear error instead of "No responder handled ...".
     NSDictionary<NSString *, NSString *> *unavailableActions = @{
         @"retimeRateConformOpticalFlowHigh": @"actionRateConformTurnOnOpticalFlowHigh: is an FFAnchoredSequence method with no menu command",
         @"resetCinematic":              @"actionResetCinematic: is an FFAnchoredSequence method with no menu command",
-        @"addTrackerOnSource":          @"actionAddTrackerOnSource: no longer exists",
-        @"bakeAndRemoveOffsetChannels": @"actionBakeAndRemoveOffsetChannels no longer exists",
-        @"resetOffsetChannels":         @"actionResetOffsetChannels no longer exists",
+        @"addTrackerOnSource":          @"actionAddTrackerOnSource: now lives on the tracker on-screen controls (FFMaskedEffectOSC, FFTransform2DOSC), not the timeline",
+        @"bakeAndRemoveOffsetChannels": @"actionBakeAndRemoveOffsetChannels now lives on a tracker shape mask (FFTrackerShapeMask), not the timeline",
+        @"resetOffsetChannels":         @"actionResetOffsetChannels now lives on a tracker shape mask (FFTrackerShapeMask), not the timeline",
         @"setCaptionPlaybackEnabled":   @"actionSetCaptionPlaybackEnabled: is an FFAnchoredSequence method with no menu command",
         @"setCaptionPlaybackRoleUID":   @"actionSetCaptionPlaybackRoleUID: is an FFAnchoredSequence method with no menu command",
-        @"deleteActiveVariant":         @"actionDeleteActiveVariantMakeNextActive: no longer exists",
+        @"deleteActiveVariant":         @"actionDeleteActiveVariantMakeNextActive: now lives on an audition (FFAnchoredStack), not the timeline",
         @"removeCutawayEffects":        @"actionRemoveCutawayEffects: is an FFAnchoredSequence method with no menu command",
-        @"toggleVerifyObjectAlignment": @"actionToggleVerifyObjectAlignment: no longer exists",
+        @"toggleVerifyObjectAlignment": @"actionToggleVerifyObjectAlignment: has no implementation in Final Cut Pro",
     };
     NSString *unavailableReason = unavailableActions[action];
     if (unavailableReason) {

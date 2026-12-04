@@ -31,6 +31,9 @@
 #import <pthread.h>
 #import "SpliceKitMenus.h"
 
+// SpliceKitCloudKitOffline.m: answer CloudKit offline when this copy has no iCloud entitlement.
+void SpliceKit_installCloudKitOffline(const char *phase);
+
 #pragma mark - Logging
 //
 // We log to both NSLog (shows up in Console.app) and a file on disk.
@@ -1426,6 +1429,7 @@ static void SpliceKit_init(void) {
 
     // These patches need to land before FCP's own init code runs
     SpliceKit_disableCloudContent();
+    SpliceKit_installCloudKitOffline("constructor");
     SpliceKit_handleSubscriptionValidation();
     SpliceKit_fixShutdownHang();
 
@@ -1438,6 +1442,7 @@ static void SpliceKit_init(void) {
             sWillLaunchTime = CFAbsoluteTimeGetCurrent();
             SpliceKit_log(@"WillFinishLaunching (%.2fs after constructor)",
                           sWillLaunchTime - sConstructorStart);
+            SpliceKit_installCloudKitOffline("will-finish-launching");
             SpliceKit_swizzleCloudContentClasses("willLaunch");
             SpliceKit_logCloudContentGuardSummary(@"will-launch");
             SpliceKit_logLoadedFrameworks();

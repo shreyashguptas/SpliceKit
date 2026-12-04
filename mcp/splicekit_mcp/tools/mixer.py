@@ -188,10 +188,13 @@ def mixer_apply_bus_effect(effect_id: str = "", name: str = "",
 @splicekit_tool("mixer_open_bus_effect", LOCAL)
 def mixer_open_bus_effect(effect_index: int = -1, index: int = -1, role: str = "",
                           effect_handle: str = "", effect_stack_handle: str = "",
-                          allow_object_fallback: bool = False) -> str:
+                          allow_object_fallback: bool = False, close: bool = False) -> str:
     """Open the native FCP editor window for an effect on a mixer role bus.
 
+    close=True closes the audio effect editor windows instead (no other argument needed).
+
     Args:
+        close: Close the open audio effect editor windows instead of opening one.
         effect_index: Zero-based effect index from mixer_get_state busEffects.
         index: Mixer fader index from mixer_get_state. Use -1 when addressing by role.
         role: Role name from mixer_get_state, used when index is not provided.
@@ -199,6 +202,11 @@ def mixer_open_bus_effect(effect_index: int = -1, index: int = -1, role: str = "
         effect_stack_handle: Exact effect stack handle from mixer_get_state busEffects.
         allow_object_fallback: If true, target per-object audio stacks when no collection bus exists.
     """
+    if close:
+        r = bridge.call("mixer.openBusEffect", close=True)
+        if _err(r):
+            return f"Error: {r.get('error', r)}"
+        return f"Closed {r.get('closed', 0)} audio effect editor window(s)"
     params = {"allowObjectFallback": allow_object_fallback}
     if effect_index >= 0:
         params["effectIndex"] = effect_index

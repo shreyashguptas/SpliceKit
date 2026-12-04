@@ -307,7 +307,7 @@ def set_caption_words(words: str) -> str:
 @splicekit_tool("generate_native_captions", DESTRUCTIVE)
 def generate_native_captions(grouping: str = "word", language: str = "en",
                               max_words: int = 1, max_seconds: float = 3.0,
-                              format: str = "ITT") -> str:
+                              format: str = "SRT") -> str:
     """Generate native FCP captions (FFAnchoredCaption) with word-level timing.
 
     Unlike generate_captions() which creates styled Motion title clips for
@@ -330,7 +330,8 @@ def generate_native_captions(grouping: str = "word", language: str = "en",
         language: Language identifier (e.g. "en", "en-US", "fr")
         max_words: Override max words per caption (when grouping="word" or "group:N")
         max_seconds: Override max duration per caption (when grouping="time:S")
-        format: Caption format - "ITT" (default), "SRT", or "CEA608"
+        format: Caption format, which names the caption role: "SRT" (default, as in
+                Final Cut Pro 13), "ITT", or "CEA608"
 
     Returns the number of native captions created and their placement status.
     Remove them later with remove_captions(native=True), or take them back with one

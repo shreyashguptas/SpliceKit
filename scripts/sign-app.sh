@@ -8,9 +8,37 @@
 # them trips Final Cut Pro's internal integrity checks (ProAppSupport's
 # +[PCApp isiMovie], for one) and the app aborts on launch.
 #
+# Never sign with a revoked certificate. `security find-identity -v` still lists
+# one (marked CSSMERR_TP_CERT_REVOKED) when Xcode has replaced it with a new
+# certificate of the same name, and macOS treats an app signed with a revoked
+# certificate as malware: it refuses to launch it and moves it to the Trash.
+#
 # Usage: scripts/sign-app.sh <patched app> [entitlements.plist]
+#        scripts/sign-app.sh --pick-identity   (reads find-identity output on stdin)
 
 set -u
+
+# An Apple Development identity if there is one, else a Developer ID, else any
+# codesigning identity; empty when there is none. Skips every identity that
+# find-identity marks with a CSSMERR_ status (revoked, expired, untrusted).
+pick_sign_identity() {
+    awk '
+        !/^ *[0-9]+\) [0-9A-F]+ "/ { next }
+        /CSSMERR_/ { next }
+        /"Apple Development:/ && dev == "" { dev = $2 }
+        /"Developer ID Application:/ && devid == "" { devid = $2 }
+        first == "" { first = $2 }
+        END {
+            if (dev != "") print dev;
+            else if (devid != "") print devid;
+            else if (first != "") print first;
+        }'
+}
+
+if [[ "${1:-}" == "--pick-identity" ]]; then
+    pick_sign_identity
+    exit 0
+fi
 
 APP="${1:?usage: sign-app.sh <patched app> [entitlements.plist]}"
 ENTITLEMENTS="${2:-$(cd "$(dirname "$0")/.." && pwd)/patcher/entitlements.plist}"
@@ -20,18 +48,8 @@ if [[ ! -d "$APP" ]]; then
     exit 1
 fi
 
-# An Apple Development identity if there is one, else a Developer ID, else any
-# codesigning identity; empty when the keychain has none.
 detect_sign_identity() {
-    /usr/bin/security find-identity -v -p codesigning 2>/dev/null | \
-        awk '
-            /"Apple Development:/ { print $2; exit }
-            /"Developer ID Application:/ && developer == "" { developer = $2 }
-            /[0-9]+\) [0-9A-F]+ "/ && first == "" { first = $2 }
-            END {
-                if (developer != "") print developer;
-                else if (first != "") print first;
-            }'
+    /usr/bin/security find-identity -v -p codesigning 2>/dev/null | pick_sign_identity
 }
 
 sign_all() {
@@ -78,12 +96,23 @@ if ! sign_all "$IDENTITY"; then
         exit 1
     fi
     echo "[!] Developer signing failed; retrying with an ad-hoc signature"
+    IDENTITY="-"
     sign_all "-" || { echo "[X] Signing failed" >&2; exit 1; }
+fi
+
+# A certificate find-identity did not flag can still turn out revoked or
+# untrusted here. Leaving that signature would get the app moved to the Trash
+# as malware, so fall back to an ad-hoc signature.
+VERIFY_OUT="$(codesign --verify --verbose "$APP" 2>&1)"
+if [[ "$IDENTITY" != "-" ]] && grep -q "CSSMERR_" <<<"$VERIFY_OUT"; then
+    echo "[!] The certificate $IDENTITY is not trusted ($(grep -o 'CSSMERR_[A-Z_]*' <<<"$VERIFY_OUT" | head -1)); re-signing ad-hoc"
+    IDENTITY="-"
+    sign_all "-" || { echo "[X] Signing failed" >&2; exit 1; }
+    VERIFY_OUT="$(codesign --verify --verbose "$APP" 2>&1)"
 fi
 
 # Mixed signatures (Apple's frameworks + ours) can make --verify complain even
 # though the app launches, because library validation is disabled; report it.
-VERIFY_OUT="$(codesign --verify --verbose "$APP" 2>&1)"
 if grep -qE "valid on disk|satisfies" <<<"$VERIFY_OUT"; then
     echo "[+] Signature valid"
 else

@@ -165,6 +165,8 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
 #pragma mark - Transcription (Built-in Parakeet)
 
 - (void)transcribeTimeline {
+    // A run starting now covers any fresh transcription asked for earlier.
+    self.retranscribeWhenDone = NO;
     self.status = SpliceKitCaptionStatusTranscribing;
     dispatch_async(dispatch_get_main_queue(), ^{
         self.spinner.hidden = NO;
@@ -529,9 +531,10 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
     }
 
     [self regroupSegments];
+    [self limitSegmentsToProjectLength];
     if (self.mutableSegments.count == 0) {
         self.status = SpliceKitCaptionStatusError;
-        self.errorMessage = @"No segments after grouping — check word timings";
+        self.errorMessage = @"No captions fall inside the project (its words may be from clips no longer on the timeline: open_captions(force_retranscribe=True))";
         self.lastGenerateResult = @{@"status": @"error", @"error": self.errorMessage};
         return @{@"error": @"No segments after grouping — check word timings"};
     }
@@ -679,6 +682,85 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
 // creates FFAnchoredCaption objects, anchors them, and resolves lanes.
 // This matches the path FCP uses for File > Import > Captions (SRT/ITT).
 
+- (NSString *)staleReasonForWordsInOpenProject:(NSArray<SpliceKitTranscriptWord *> *)words {
+    return [self staleReasonForRestoredWords:words sequence:SpliceKitCaption_currentSequence()];
+}
+
+// The open project's length in seconds (its primary storyline); 0 when unknown.
+static double SpliceKitCaption_projectDurationSeconds(id sequence) {
+    if (!sequence) return 0;
+    @try {
+        id primary = [sequence respondsToSelector:@selector(primaryObject)]
+            ? ((id (*)(id, SEL))objc_msgSend)(sequence, @selector(primaryObject)) : nil;
+        if (!primary || ![primary respondsToSelector:@selector(duration)]) return 0;
+        CMTime d = ((CMTime (*)(id, SEL))STRET_MSG)(primary, @selector(duration));
+        return (d.timescale > 0 && d.value > 0) ? (double)d.value / (double)d.timescale : 0;
+    } @catch (NSException *e) {
+        return 0;
+    }
+}
+
+// Why words saved for this project no longer fit it, or nil when they do: a word from a
+// media file none of the project's clips uses any more (its clip was deleted), or one
+// that starts past the project's end.
+- (NSString *)staleReasonForRestoredWords:(NSArray<SpliceKitTranscriptWord *> *)words sequence:(id)sequence {
+    if (words.count == 0 || !sequence) return nil;
+    double end = SpliceKitCaption_projectDurationSeconds(sequence);
+    if (end > 0) {
+        for (SpliceKitTranscriptWord *w in words) {
+            if (w.startTime >= end - 0.001) {
+                return [NSString stringWithFormat:@"'%@' at %.3fs is past the project's end (%.3fs)",
+                        w.text, w.startTime, end];
+            }
+        }
+    }
+    id primary = [sequence respondsToSelector:@selector(primaryObject)]
+        ? ((id (*)(id, SEL))objc_msgSend)(sequence, @selector(primaryObject)) : nil;
+    NSArray *clips = primary ? [self collectClipInfosForSequence:sequence primaryObject:primary errorMessage:NULL] : nil;
+    if (!clips) return nil;   // cannot tell: keep them
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (NSDictionary *clip in clips) {
+        NSString *path = [clip[@"mediaURL"] isKindOfClass:[NSURL class]] ? [(NSURL *)clip[@"mediaURL"] path] : nil;
+        if (path.length) [paths addObject:path.stringByStandardizingPath];
+    }
+    for (SpliceKitTranscriptWord *w in words) {
+        if (w.sourceMediaPath.length == 0) continue;
+        if (![paths containsObject:w.sourceMediaPath.stringByStandardizingPath]) {
+            return [NSString stringWithFormat:@"'%@' comes from %@, which no clip on the timeline uses now",
+                    w.text, w.sourceMediaPath.lastPathComponent];
+        }
+    }
+    return nil;
+}
+
+// Captions never reach past the project's end: Final Cut Pro would lengthen the project
+// with a gap clip for them (and removing the captions leaves the gap). Segments that start
+// at or after the end are dropped and the last one is cut at the end. Returns how many
+// were dropped.
+- (NSUInteger)limitSegmentsToProjectLength {
+    __block double end = 0;
+    SpliceKit_executeOnMainThread(^{
+        end = SpliceKitCaption_projectDurationSeconds(SpliceKitCaption_currentSequence());
+    });
+    if (end <= 0) return 0;
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:self.mutableSegments.count];
+    NSUInteger dropped = 0;
+    for (SpliceKitCaptionSegment *seg in self.mutableSegments) {
+        if (seg.startTime >= end - 0.001) { dropped++; continue; }
+        if (seg.endTime > end) {
+            seg.endTime = end;
+            seg.duration = end - seg.startTime;
+        }
+        [kept addObject:seg];
+    }
+    if (dropped > 0) {
+        SpliceKit_log(@"[Captions] %lu caption(s) start past the project's end (%.3fs) and were left out",
+                      (unsigned long)dropped, end);
+        self.mutableSegments = kept;
+    }
+    return dropped;
+}
+
 - (NSDictionary *)generateNativeCaptions:(NSString *)language format:(NSString *)format {
     SpliceKit_log(@"[NativeCaptions] generateNativeCaptions called. Words: %lu, Segments: %lu, lang=%@, fmt=%@",
                   (unsigned long)self.mutableWords.count, (unsigned long)self.mutableSegments.count,
@@ -689,13 +771,22 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
     }
 
     [self regroupSegments];
+    [self limitSegmentsToProjectLength];
     if (self.mutableSegments.count == 0) {
-        return @{@"error": @"No segments after grouping — check word timings"};
+        return @{@"error": @"No captions fall inside the project. Its words may be from clips that "
+                            @"are no longer on the timeline: open_captions(force_retranscribe=True)."};
     }
     [self detectTimelineProperties];
 
     NSString *lang = language ?: @"en";
-    NSString *fmt = format ?: @"ITT";
+    // The caption format (SRT, ITT or CEA608) goes into the caption role below. SRT is
+    // Final Cut Pro 13's default for new captions.
+    NSString *fmt = [(format.length ? format : @"SRT") uppercaseString];
+    if ([fmt isEqualToString:@"CEA-608"] || [fmt isEqualToString:@"608"]) fmt = @"CEA608";
+    if (![@[@"SRT", @"ITT", @"CEA608"] containsObject:fmt]) {
+        return @{@"error": [NSString stringWithFormat:
+            @"Unknown caption format '%@'. Use SRT, ITT or CEA608.", format]};
+    }
     int fdN = self.fdNum, fdD = self.fdDen;
 
     // Build FCPXML with <caption> elements — FCP's native subtitle format.
@@ -713,8 +804,13 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
     NSString *tempName = [NSString stringWithFormat:@"%@ %u",
         kCaptionImportProjectPrefix, (unsigned)(arc4random() % 10000)];
 
-    // Caption role string: "ITT.en" format
-    NSString *captionRole = [NSString stringWithFormat:@"ITT.%@", lang];
+    // Caption role, as Final Cut Pro writes it: "<role name>?captionFormat=<format>.<lang>",
+    // e.g. "CEA-608?captionFormat=CEA608.en". A bare "ITT.en" is read as a role named
+    // "ITT" in FCP's default format: it only came out ITT on 12.x because ITT was the
+    // default there; on 13 it comes out SRT (checked against FCP 13's own export).
+    NSDictionary *roleNames = @{@"ITT": @"iTT", @"SRT": @"SRT", @"CEA608": @"CEA-608"};
+    NSString *captionRole = [NSString stringWithFormat:@"%@?captionFormat=%@.%@",
+                             roleNames[fmt] ?: fmt, fmt, lang];
 
     NSMutableString *xml = [NSMutableString string];
     [xml appendString:@"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"];
@@ -744,7 +840,7 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
         NSString *durStr = SpliceKitCaption_durRational(MAX(seg.duration, 0.04), fdN, fdD);
 
         // <caption> uses offset (position in parent), duration, and lane.
-        // The role uses "ITT.lang" format. No start= needed (defaults to 0s).
+        // The role names the caption format (see captionRole). No start= needed (defaults to 0s).
         // Text is plain (no text-style ref needed for simple captions).
         [xml appendFormat:@"                            <caption lane=\"1\" offset=\"%@\" "
             @"name=\"%@\" duration=\"%@\" role=\"%@\">\n",
@@ -849,13 +945,17 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
     SpliceKit_executeOnMainThread(^{
         // Re-verify userSequence is still valid
         if (userSequenceName) {
+            NSMutableArray *named = [NSMutableArray array];
             for (id seq in SpliceKitCaption_allSequences()) {
                 NSString *name = ((id (*)(id, SEL))objc_msgSend)(seq,
                     NSSelectorFromString(@"displayName"));
-                if ([name isEqualToString:userSequenceName]) {
-                    userSequence = seq;
-                    break;
-                }
+                if ([name isEqualToString:userSequenceName]) [named addObject:seq];
+            }
+            // The project captured before switching, when it is still there; else the
+            // real project of that name (not its event entry).
+            if (!(userSequence && [named containsObject:userSequence])) {
+                id best = SpliceKit_preferredSequence(named);
+                if (best) userSequence = best;
             }
         }
 
@@ -878,19 +978,28 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
 
     [NSThread sleepForTimeInterval:0.5];
 
-    // Paste captions onto user's timeline
+    // Paste captions onto user's timeline. Paste puts them at the playhead, and their
+    // times count from the project's first frame, so the playhead goes there first (it
+    // used to stay wherever it was: every caption landed that far late, and past the
+    // project's end Final Cut Pro lengthened the project with a gap clip). The playhead
+    // goes back afterwards.
     SpliceKit_executeOnMainThread(^{
         [NSApp sendAction:NSSelectorFromString(@"deselectAll:") to:nil from:nil];
     });
     [NSThread sleepForTimeInterval:0.2];
     SpliceKit_executeOnMainThread(^{
-        [NSApp sendAction:NSSelectorFromString(@"paste:") to:nil from:nil];
+        SpliceKit_pasteAtProjectStart();
     });
     [NSThread sleepForTimeInterval:0.5];
 
     // Clean up temp project
     SpliceKit_executeOnMainThread(^{
-        id tempToDelete = SpliceKitCaption_findSequenceByPrefix(tempName);
+        // The scratch project found before switching (a search by name can miss it once
+        // it is no longer loaded).
+        id tempToDelete = tempSeq ?: SpliceKitCaption_findSequenceByPrefix(tempName);
+        if (!tempToDelete) {
+            SpliceKit_log(@"[NativeCaptions] Warning: scratch project '%@' not found to remove", tempName);
+        }
         if (tempToDelete && !SpliceKitCaption_deleteSequence(tempToDelete)) {
             SpliceKit_log(@"[NativeCaptions] Warning: temp project '%@' was not removed from the library",
                           tempName);
@@ -1027,6 +1136,27 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
         }
         NSArray<SpliceKitTranscriptWord *> *normalizedWords =
             [self normalizedCaptionWordsFromWords:restoredWords context:@"Restored caption words"];
+        NSString *staleReason = [self staleReasonForRestoredWords:normalizedWords sequence:sequence];
+        if (staleReason) {
+            // Words kept from an earlier run that no longer match the timeline would place
+            // captions over the wrong clips or past the project's end. Start from no words
+            // so open_captions transcribes the timeline as it is now.
+            SpliceKit_log(@"[Captions] Not restoring %lu saved caption words: %@",
+                          (unsigned long)normalizedWords.count, staleReason);
+            normalizedWords = @[];
+        }
+        if (normalizedWords.count == 0) {
+            // Nothing usable for this project: drop what the panel held (it can be another
+            // project's words), so Generate cannot caption this project with them.
+            @synchronized (self.mutableWords) {
+                [self.mutableWords removeAllObjects];
+            }
+            self.mutableSegments = [NSMutableArray array];
+            self.status = SpliceKitCaptionStatusIdle;
+            self.lastRestoredSequenceKey = sequenceKey;
+            self.suppressPersistenceWrites = NO;
+            return;
+        }
         @synchronized (self.mutableWords) {
             [self.mutableWords removeAllObjects];
             [self.mutableWords addObjectsFromArray:normalizedWords];

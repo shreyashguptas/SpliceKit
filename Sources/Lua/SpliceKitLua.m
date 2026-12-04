@@ -1000,7 +1000,7 @@ static void SpliceKitLua_buildActionSets(void) {
         @"solo", @"disable", @"createCompoundClip", @"autoReframe",
         @"breakApartClipItems", @"synchronizeClips", @"openClip", @"renameClip",
         @"changeDuration",
-        @"createStoryline", @"liftFromPrimaryStoryline", @"overwriteToPrimaryStoryline",
+        @"createStoryline", @"liftFromPrimaryStoryline", @"overwriteToPrimaryStoryline", @"toggleClipConnections",
         @"collapseToConnectedStoryline",
         @"createAudition", @"finalizeAudition", @"nextAuditionPick", @"previousAuditionPick",
         @"addCaption", @"splitCaption", @"resolveOverlaps",

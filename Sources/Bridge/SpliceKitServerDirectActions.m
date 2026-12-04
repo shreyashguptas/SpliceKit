@@ -1224,7 +1224,7 @@ NSDictionary *SpliceKit_handleDirectTimelineAction(NSDictionary *params) {
 
             if ([action isEqualToString:@"duplicateCaptions"]) {
                 NSString *language = params[@"language"] ?: @"en";
-                NSString *format = params[@"format"] ?: @"ITT";
+                NSString *format = params[@"format"] ?: @"SRT";   // Final Cut Pro 13's default
                 SEL canSel = NSSelectorFromString(@"canDuplicateCaptions");
                 if ([timeline respondsToSelector:canSel] && !((BOOL (*)(id, SEL))objc_msgSend)(timeline, canSel)) {
                     result = @{@"error": @"Select one or more captions first (Final Cut Pro cannot duplicate the current selection)."};

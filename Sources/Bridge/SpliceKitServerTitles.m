@@ -131,6 +131,7 @@ static NSDictionary *SKT_describeEffect(Class ffEffect, NSString *effectID) {
         @"category": [catObj isKindOfClass:[NSString class]] ? catObj : @"",
         @"theme": SKT_themeForEffectID(effectID),
         @"effectID": effectID,
+        @"downloadRequired": @(SpliceKit_effectNeedsDownload(effectID)),
     };
 }
 
@@ -960,6 +961,8 @@ NSDictionary *SpliceKit_handleTitlesAdd(NSDictionary *params) {
             NSDictionary *resolved = SKT_resolveTemplate(params);
             if (resolved[@"error"]) { result = resolved; return; }
             NSDictionary *template = resolved[@"template"];
+            NSDictionary *downloadError = SpliceKit_effectDownloadError(template[@"effectID"]);
+            if (downloadError) { result = downloadError; return; }
 
             id timeline = SpliceKit_getActiveTimelineModule();
             id sequence = SKT_send(timeline, @"sequence");

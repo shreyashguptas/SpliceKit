@@ -67,11 +67,9 @@ static NSUInteger SpliceKit_structureRemoveStorylineNamed(id sequence, NSString 
         ? ((id (*)(id, SEL))objc_msgSend)(primary, itemsSel) : nil;
     if (![items isKindOfClass:[NSArray class]]) return 0;
 
-    NSUInteger removed = 0;
+    NSMutableArray *toDelete = [NSMutableArray array];
     SEL anchoredSel = NSSelectorFromString(@"anchoredItems");
     SEL displayNameSel = NSSelectorFromString(@"displayName");
-    SEL removeSel1 = NSSelectorFromString(@"removeAnchoredItemsObject:");
-    SEL removeSel2 = NSSelectorFromString(@"removeAnchoredObject:");
 
     for (id item in items) {
         if (![item respondsToSelector:anchoredSel]) continue;
@@ -93,16 +91,12 @@ static NSUInteger SpliceKit_structureRemoveStorylineNamed(id sequence, NSString 
 
             if (name.length > 0 && ![dn isEqualToString:name]) continue;
 
-            if ([item respondsToSelector:removeSel1]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(item, removeSel1, obj);
-                removed++;
-            } else if ([item respondsToSelector:removeSel2]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(item, removeSel2, obj);
-                removed++;
-            }
+            if (![toDelete containsObject:obj]) [toDelete addObject:obj];
         }
     }
-    return removed;
+    // Through Final Cut Pro's own delete: removing them from anchoredItems directly left
+    // objects the renderer still pointed at (crashes on 13.0).
+    return SpliceKit_deleteTimelineObjects(sequence, toDelete) ? toDelete.count : 0;
 }
 
 // Captions created by structure.generateCaptions (session registry, keyed by sequence).
@@ -1043,6 +1037,55 @@ static NSDictionary *SpliceKit_captionRemovalItemLabel(id item, BOOL native) {
     return info;
 }
 
+// The caption panel's connected storyline ("SpliceKit Storyline") holds its titles and
+// the gaps between them. Deleting only the titles left that storyline behind, full of
+// gaps. When every title in one is being removed, remove the storyline itself instead.
+extern NSString * const kSpliceKitCaptionStorylineName;
+NSString *SpliceKitLegacyCaptionStorylineName(void);
+
+static NSArray *SpliceKit_captionStorylinesReplacingTheirTitles(id sequence, NSArray *titles) {
+    if (titles.count == 0) return titles;
+    NSMutableSet *titleSet = [NSMutableSet setWithArray:titles];
+    NSMutableArray *result = [NSMutableArray array];
+    NSMutableSet *coveredTitles = [NSMutableSet set];
+    id primary = SpliceKit_structurePrimaryObject(sequence);
+    NSArray *spine = [primary respondsToSelector:@selector(containedItems)]
+        ? ((id (*)(id, SEL))objc_msgSend)(primary, @selector(containedItems)) : nil;
+    Class gapClass = NSClassFromString(@"FFAnchoredGapGeneratorComponent");
+    for (id spineItem in [spine isKindOfClass:[NSArray class]] ? spine : @[]) {
+        id anchoredRaw = [spineItem respondsToSelector:NSSelectorFromString(@"anchoredItems")]
+            ? ((id (*)(id, SEL))objc_msgSend)(spineItem, NSSelectorFromString(@"anchoredItems")) : nil;
+        NSArray *anchored = [anchoredRaw isKindOfClass:[NSSet class]] ? [(NSSet *)anchoredRaw allObjects]
+                          : ([anchoredRaw isKindOfClass:[NSArray class]] ? anchoredRaw : @[]);
+        for (id storyline in anchored) {
+            NSString *name = [storyline respondsToSelector:@selector(displayName)]
+                ? ((id (*)(id, SEL))objc_msgSend)(storyline, @selector(displayName)) : nil;
+            if (![name isKindOfClass:[NSString class]] ||
+                !([name isEqualToString:kSpliceKitCaptionStorylineName] ||
+                  [name isEqualToString:SpliceKitLegacyCaptionStorylineName()])) continue;
+            NSArray *contained = [storyline respondsToSelector:@selector(containedItems)]
+                ? ((id (*)(id, SEL))objc_msgSend)(storyline, @selector(containedItems)) : nil;
+            if (![contained isKindOfClass:[NSArray class]]) continue;
+            BOOL onlyRemovedTitlesAndGaps = YES;
+            NSMutableArray *its = [NSMutableArray array];
+            for (id child in contained) {
+                if ([titleSet containsObject:child]) { [its addObject:child]; continue; }
+                if (SpliceKit_itemIsGapGenerator(child) || (gapClass && [child isKindOfClass:gapClass])) continue;
+                onlyRemovedTitlesAndGaps = NO;
+                break;
+            }
+            if (onlyRemovedTitlesAndGaps && its.count > 0) {
+                [result addObject:storyline];
+                [coveredTitles addObjectsFromArray:its];
+            }
+        }
+    }
+    for (id title in titles) {
+        if (![coveredTitles containsObject:title]) [result addObject:title];
+    }
+    return result;
+}
+
 static NSArray *SpliceKit_captionsToRemoveOnSequence(id sequence, BOOL native) {
     NSMutableArray *found = [NSMutableArray array];
     if (native) {
@@ -1138,9 +1181,13 @@ NSDictionary *SpliceKit_handleNativeCaptionsRemove(NSDictionary *params) {
                     playhead = ((CMTime (*)(id, SEL))STRET_MSG)(timeline, @selector(playheadTime));
                 }
 
+                // Title captions: delete a caption storyline whole when all its titles go,
+                // so no storyline of gaps is left behind. The report still counts titles.
+                NSArray *deleteTargets = native ? toRemove
+                    : SpliceKit_captionStorylinesReplacingTheirTitles(sequence, toRemove);
                 NSError *deleteError = nil;
                 BOOL deleted = ((BOOL (*)(id, SEL, id, id, BOOL, BOOL, CMTime *, NSError **))objc_msgSend)(
-                    sequence, deleteSel, toRemove, rootItem, NO, NO, &playhead, &deleteError);
+                    sequence, deleteSel, deleteTargets, rootItem, NO, NO, &playhead, &deleteError);
                 if (deleteError || !deleted) {
                     NSString *reason = deleteError.localizedDescription ?: @"Failed to delete caption items";
                     for (id item in toRemove) {

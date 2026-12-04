@@ -576,7 +576,11 @@ CASES.update({
                                    expect=r"^Applied",
                                    cleanup=[("mixer_remove_bus_effect",
                                              {"effect_index": 0, "index": 0})]),
-    "mixer_open_bus_effect": skip("opens a plugin window a person has to close"),
+    # Opens the effect's editor window (it does not bring Final Cut Pro forward) and
+    # closes it again with close=True, so nothing is left for a person to close.
+    "mixer_open_bus_effect": Case(args={"effect_index": 0, "index": 0}, kind="read",
+                                  setup=["bus_effect"], expect=r"^Opened",
+                                  cleanup=[("mixer_open_bus_effect", {"close": True})]),
     "mixer_set_bus_effect_enabled": Case(args={"effect_index": 0, "index": 0,
                                                "enabled": False},
                                          kind="write", setup=["bus_effect"]),

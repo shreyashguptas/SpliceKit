@@ -243,6 +243,7 @@ NSDictionary *SpliceKit_handleEffectsListAvailable(NSDictionary *params) {
                         @"effectID": effectID,
                         @"category": catName,
                         @"type": friendlyType,
+                        @"downloadRequired": @(SpliceKit_effectNeedsDownload(effectID)),
                     }];
                 }
             }
@@ -257,6 +258,38 @@ NSDictionary *SpliceKit_handleEffectsListAvailable(NSDictionary *params) {
         }
     });
     return result ?: @{@"error": @"Failed to list effects"};
+}
+
+// Only Final Cut Pro's own copy can download cloud content: the download signs in with
+// the App Store account, which the re-signed copy cannot load ("Failed to load local
+// account via AMS", checked on 13.0). The templates land in ~/Movies/Motion Templates,
+// which both copies share, so content downloaded there works here. Applied while still a
+// placeholder, the effect lands as a broken FFMotionEffect that renders nothing.
+BOOL SpliceKit_effectNeedsDownload(NSString *effectID) {
+    if (![effectID isKindOfClass:[NSString class]] || effectID.length == 0) return NO;
+    Class ffEffect = objc_getClass("FFEffect");
+    SEL sel = NSSelectorFromString(@"isDownloadRequiredForEffectID:");
+    if (!ffEffect || ![(id)ffEffect respondsToSelector:sel]) return NO;
+    @try {
+        return ((BOOL (*)(id, SEL, id))objc_msgSend)((id)ffEffect, sel, effectID);
+    } @catch (NSException *e) {
+        return NO;
+    }
+}
+
+NSDictionary *SpliceKit_effectDownloadError(NSString *effectID) {
+    if (!SpliceKit_effectNeedsDownload(effectID)) return nil;
+    Class ffEffect = objc_getClass("FFEffect");
+    id nameObj = ffEffect ? ((id (*)(id, SEL, id))objc_msgSend)((id)ffEffect, @selector(displayNameForEffectID:), effectID) : nil;
+    NSString *name = [nameObj isKindOfClass:[NSString class]] ? nameObj : effectID;
+    return @{
+        @"error": [NSString stringWithFormat:
+            @"'%@' is Final Cut Pro cloud content (MotionVFX) that is not downloaded yet. "
+            @"Download it in your normal Final Cut Pro (its browser shows a download button on it), "
+            @"then use it here: this copy cannot download it, but sees what that copy downloads.", name],
+        @"effectID": effectID,
+        @"downloadRequired": @YES,
+    };
 }
 
 NSString *SpliceKit_normalizedEffectName(NSString *name) {
@@ -458,6 +491,9 @@ NSDictionary *SpliceKit_handleEffectsApply(NSDictionary *params) {
                 }
             }
 
+            NSDictionary *downloadError = SpliceKit_effectDownloadError(resolvedID);
+            if (downloadError) { result = downloadError; return; }
+
             // Use FFAddEffectCommand to apply the effect to selected items
             Class cmdClass = objc_getClass("FFAddEffectCommand");
             Class selMgr = objc_getClass("PESelectionManager");
@@ -617,6 +653,9 @@ NSDictionary *SpliceKit_handleTitleInsert(NSDictionary *params) {
                     return;
                 }
             }
+
+            NSDictionary *downloadError = SpliceKit_effectDownloadError(resolvedID);
+            if (downloadError) { result = downloadError; return; }
 
             // Use FCP's own pasteboard mechanism to insert titles/generators.
             // This is how addBasicTitle: works internally:

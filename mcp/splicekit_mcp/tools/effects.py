@@ -20,6 +20,11 @@ def list_effects(type: str = "filter", filter: str = "") -> str:
 
     Returns effect name, effectID, category, and type for each.
     Use the effectID or name with apply_effect() to add one.
+
+    Final Cut Pro 13's MotionVFX library (mFlare 2, mFilmLook, mTracker, mRotoAI...) is
+    listed with "Cloud:" effect IDs. The ones marked [needs download] are placeholders:
+    download them in your normal Final Cut Pro first (this patched copy cannot sign in to
+    download them, but uses what that copy downloads to ~/Movies/Motion Templates).
     """
     params = {"type": type}
     if filter:
@@ -36,9 +41,12 @@ def list_effects(type: str = "filter", filter: str = "") -> str:
         lines.append(f"{'Name':<30} {'Category':<25} {'Type':<12} {'Effect ID'}")
         lines.append("-" * 100)
         for e in effects:
+            # The whole effect ID: apply_effect needs it verbatim, and the MotionVFX
+            # ones in FCP 13 ("Cloud:MVFX-Effects.localized/mFlare 2/...") run long.
+            download = "  [needs download]" if e.get("downloadRequired") else ""
             lines.append(
                 f"{e['name']:<30} {e.get('category', ''):<25} "
-                f"{e.get('type', ''):<12} {e['effectID'][:40]}"
+                f"{e.get('type', ''):<12} {e['effectID']}{download}"
             )
     else:
         lines.append("No effects found.")
@@ -128,9 +136,12 @@ def apply_transition(name: str = "", effectID: str = "", freeze_extend: bool = T
     Args:
         name: Display name of the transition (e.g. "Cross Dissolve", "Flow")
         effectID: The effect ID (e.g. "FxPlug:4731E73A-...")
-        freeze_extend: If True, automatically resolve missing-media transitions with freeze frames
-            when there isn't enough media for the transition. This avoids the
-            "not enough extra media" dialog and prevents ripple trimming.
+        freeze_extend: If True (default), answer Final Cut Pro's not-enough-media alert so
+            the transition is created without a dialog. Final Cut Pro 13 overlaps (ripple
+            trims) clips that have no spare media at the cut, which shortens the project by
+            the transition's length, and SpliceKit keeps that transition; 12.x used freeze
+            frames for clips shorter than half the transition. Clips with spare media are
+            never trimmed. False leaves Final Cut Pro's own alert for a person to answer.
 
     The transition is applied at the selected edit point (between clips).
     Select an edit point first with timeline_action("nextEdit") or

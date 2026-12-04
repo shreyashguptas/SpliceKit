@@ -354,6 +354,24 @@ id SpliceKit_getActiveTimelineModule(void);
 // installed, else NSApp.delegate.activeEditorContainer. Load a project into the timeline
 // the user is working in with -loadEditorForSequence: on this.
 id SpliceKit_getEditorContainer(void);
+
+// Paste the clipboard into the active timeline with the playhead at the project's first
+// frame, then put the playhead back. For items copied out of a scratch project whose
+// times count from its start (generated captions, structure blocks): paste places them
+// at the playhead. Call on the main thread.
+void SpliceKit_pasteAtProjectStart(void);
+
+// Delete timeline objects (anchored to the primary storyline or its clips) the way Final
+// Cut Pro's own Delete does, so its render graph, selection and undo history hear about
+// it. Removing them from a parent's anchoredItems directly leaves objects the renderer
+// still points at, and Final Cut Pro crashes when it next touches them. Main thread.
+BOOL SpliceKit_deleteTimelineObjects(id sequence, NSArray *objects);
+
+// Final Cut Pro lists each project twice in a library's -_deepLoadedSequences: the
+// project itself, and its entry in its event (an empty sequence whose primary object is
+// a bare FFAnchoredClip). Of several sequences with the name being looked for, the one to
+// use: the project open in the timeline, else one with content, else the first.
+id SpliceKit_preferredSequence(NSArray *candidates);
 #pragma GCC visibility pop
 
 #pragma mark - Timeline Overview Bar

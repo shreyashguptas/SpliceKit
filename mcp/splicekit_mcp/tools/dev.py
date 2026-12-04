@@ -101,8 +101,11 @@ def deploy_and_restart(skip_build: bool = False) -> str:
         if not _quit_through_bridge():
             results.append("Bridge unreachable; fell back to SIGTERM")
             try:
+                # The patched copy's process only: `pkill -x "Final Cut Pro"` also matched
+                # the App Store copy by name.
                 subprocess.run(
-                    ["pkill", "-x", "Final Cut Pro"], capture_output=True, timeout=5
+                    ["pkill", "-f", os.path.join(modded_app, "Contents", "MacOS", "Final Cut Pro")],
+                    capture_output=True, timeout=5,
                 )
             except Exception as e:
                 return f"Error sending quit to Final Cut Pro: {e}"
@@ -148,7 +151,9 @@ def deploy_and_restart(skip_build: bool = False) -> str:
     # that is running" (seen twice on FCP 12.4: quit OK, no new process, the bridge never
     # came up). So wait for a process to appear, and ask once more if none does.
     def _launch() -> bool:
-        subprocess.run(["open", modded_app], capture_output=True, timeout=30)
+        # -g: launch in the background; a plain `open` brought Final Cut Pro to the front
+        # over whatever the user was working in.
+        subprocess.run(["open", "-g", modded_app], capture_output=True, timeout=30)
         deadline = time.time() + 10
         while time.time() < deadline:
             if _fcp_is_running():

@@ -3,7 +3,7 @@
 # make fcp-compat reports the ones a newer release no longer has.
 # called = handed to the ObjC runtime (class, selector, ivar, KVC key);
 # other  = any other string literal that matched.
-# fcp: 12.4 454072
+# fcp: 13.0 460023
 other A4bkI8U6kRJmBTQDqKJcJrg
 called AASpeechAnalyzer
 other ASw2gOhIuSd2wQ8jgLyN3Ew
@@ -18,12 +18,15 @@ other Bold
 other Bottom
 other Bounce
 called CCFirstLaunchHelper
+other CEA608
 other CFBundleDisplayName
 other CFBundleName
 other CFBundleShortVersionString
 other CFBundleVersion
 called CHChannelPosition3D
 called CHChannelText
+called CKContainer
+called CKOperation
 other CLIP
 other Cancel
 other Cancelled
@@ -32,6 +35,8 @@ other Center
 other Changed
 other Clear
 other Clip
+called Cloud:
+other CloudKit
 other Codecs
 other Collection
 other Colors
@@ -120,6 +125,7 @@ other FFInspectorRootStackView
 called FFLibrary
 called FFLibraryDocument
 other FFLibraryNameChangedNotification
+other FFLocalizable
 called FFMediaEventProject
 called FFMediaExtensionManager
 called FFPasteboard
@@ -143,6 +149,8 @@ called FFSourceVideoFig
 other FFTimelineIndexDidReloadArrangedItemsNotification
 called FFTimelinePlaybackRoles
 called FFTranscriptionCoordinator
+other FFTransitionAutoTrimmedDefaultButtonText
+other FFTransitionAutoTrimmedMessageText
 other FFTransportLongPressButton
 other FFVAMLSaveTranscription
 called FFXMLExportOptions
@@ -174,10 +182,12 @@ other Helvetica
 other Highlight
 other INVALID
 called IXXMLPasteboardType
+other Identifier
 other Image
 other Impact
 other Import
 other Keyword
+other LKContainerModule
 other LKDocumentWasAddedNotification
 other LKDocumentWasRemovedNotification
 other LKFlippedInspectorView
@@ -185,6 +195,7 @@ called LKMenu
 called LKModuleLayoutManager
 called LKPreferences
 called LKViewModule
+called LKWindow
 other LKWindowDidChangeFirstResponderNotification
 called LKWindowModule
 other Language
@@ -213,17 +224,22 @@ called PCUserDefaultsMigrator
 other PEActivePlayerModuleDidChangeNotification
 called PEAppController
 called PEAppDebugPreferencesModule
+called PEBackgroundTaskModule
+other PEBackgroundTasks
 called PEEditorContainerModule
 called PEImportOrganizerContainerModule
+other PEInspectorColorSwapModule
 other PEInspectorContainerBackgroundView
+called PEMainWindowModule
 called PEMediaBrowserContainerModule
 called PEMeterLayer
 called PENumericEntryManager
 other PEPlayerDidBeginPlaybackNotification
 other PEPlayerDidEndPlaybackNotification
 called PESelectionManager
+other PEUpperDeckContainer
 called PEViewedClipSet
-other PEWindow
+called PEWindow
 other Panel
 other Parameter
 other Parameters
@@ -236,6 +252,7 @@ other Position
 other Presets
 other Previous
 other Project
+other Provider
 other Quit
 other Ready
 other Registry
@@ -243,12 +260,12 @@ other Regular
 other Remove
 other Removed
 other Rename
+other SHELL
 other Save
 other Scope:
 other Section
 other Sequence
 other Shadow
-other Share
 other Sheet
 other Size
 other Sound
@@ -396,6 +413,7 @@ called _updateCollectionLanes
 called _updateMixdownRoleGroup
 called _validateEffectsDrop:onItem:atIndex:
 called absoluteString
+called accountStatusWithCompletionHandler:
 called action
 called actionAddKeywordsWithNames:forRange:animationHint:error:
 called actionAddMarkerToAnchoredObject:isToDo:isChapter:withRange:error:
@@ -515,6 +533,7 @@ other addMarker
 other addMarker:
 other addObjectMaskEffect:
 called addObjectToContainedItems:
+called addOperation:
 called addOwnedClipsObject:
 called addScopingWindow:
 other addToDoMarker:
@@ -554,6 +573,7 @@ called anchorWithSelectedMediaVideo:
 other anchored
 called anchoredItems
 called anchoredLane
+called anchoredObject
 other angle
 other angleEditor
 other animation
@@ -570,6 +590,7 @@ other applyAudioFades:
 called applyPreset:
 other arch
 other args
+other arguments
 other arm64
 called arousal
 called arrayWithObject:
@@ -599,10 +620,12 @@ called audioRoleIdentifier
 other audioSources
 other audioStreamOptions
 other audition
+other auth
 called authorizationStatus
 other authorized
 other auto
 other autoReframe:
+other autorelease
 called avCompositionWithAudioMix:includeShortenedOutroFadeOut:
 other avEditModeAudio:
 other avEditModeBoth:
@@ -611,6 +634,7 @@ other available
 other avc1
 other background
 other backgroundColor
+other backgroundTaskListModule
 other backgroundTasks
 other bakeAndRemoveOffsetChannels
 other bars
@@ -632,6 +656,7 @@ called blade:
 other bladeAll
 other bladeAll:
 called blendModeChannel
+other blocked
 other bold
 other bool
 called boolValue
@@ -665,6 +690,7 @@ other cancel
 called cancel:
 called cancelOperation:
 other cancelled
+other candidates
 other canvasPlayerModule
 other caption
 other captions
@@ -701,8 +727,10 @@ called clearCachedValues
 called clearContents
 called clearSelection:
 called clearUserDefaults:
+other clicked
 called clickedItem
 other clip
+other clipCount
 other clipDescription
 other clipDuration
 other clipName
@@ -719,7 +747,6 @@ called codecMissing
 called codecMissingDueToRosetta
 called codecName
 called codecType
-other codec_name
 other collapseTimelineCurveEditor:
 other collapseToConnectedStoryline
 other collapseToConnectedStoryline:
@@ -735,10 +762,12 @@ other compact
 called compare:
 called compareViewer
 other completed
+called completionBlock
 other componentsPlaybackInfo
 other compound
 other condition
 called confidence
+called configuration
 called conformsToType:
 other connect
 called connectAdjustmentClip:
@@ -747,6 +776,8 @@ other consolidateFiles:
 called constrainWidth:
 other contained
 called containedItems
+called container
+called containerIdentifier
 called containerObject
 called containerToLocalTime:container:
 called containsXML
@@ -768,6 +799,7 @@ other corrupt
 called count
 other crash
 other crashes
+other create
 other createAnchoredSpine:
 called createChannelsInFolder:
 other createCompoundClip
@@ -791,7 +823,11 @@ other custom
 called cut:
 called data
 called dataSourceProxy
+called database
+called databaseWithDatabaseScope:
+other dealloc
 other debug
+called debugDescription
 other debugPath
 other decoded
 other decoder
@@ -821,7 +857,7 @@ other denied
 other dependencies
 other depth
 other descendentCompositedObjects
-other description
+called description
 other deselectAll
 called deselectAll:
 other destIndex
@@ -832,6 +868,7 @@ other detachAudio
 other detachAudio:
 called detailSubitems
 other detailed
+other detect
 other detectBeatsOnSelection:
 other dialog
 other dialogue
@@ -847,12 +884,13 @@ called displayMedia:context:effectCount:loadingBlock:unloadingBlock:
 called displayName
 called displayNameForEffectID:
 called displayOwnedClips
-called displayTransitionAvailableMediaAlertDialog:
+other displayPostAutoLayout
 other document
 other double
 called doubleValue
 called doubleValueAtTime:
 other downloading
+other downloads
 called dragImage:at:offset:event:pasteboard:source:slideBack:
 called dragItems:fromPoint:toPoint:initialPoint:modifierFlags:
 other dragging
@@ -866,6 +904,7 @@ other duplicate:
 other duplicateCaptions
 called duration
 other durationFrames
+other durationSeconds
 other dynamic
 other edge
 other edit
@@ -943,11 +982,15 @@ other failed
 other failure
 other fastForward
 called fastForward:
+other fastForwardDown:
+other fastForwardUp:
 other favorite
 other favorite:
 called favoriteEffectIDs:video:filterUnregisteredEffects:
 other fcpxml
+other fcpxmlPath
 other fcpxmld
+called fetchUserRecordIDWithCompletionHandler:
 other ffpasteboardcopiedtypes
 other ffpasteboardobject
 other field
@@ -962,6 +1005,7 @@ other fill
 called filmstripModule
 other filter
 other finalizePickOfSelectedVariant:
+other find
 other findAndReplace:
 called findRoleWithUID:
 other finished
@@ -985,6 +1029,7 @@ other fontSize
 called forceUpdate
 other format
 other formatVersion
+called forwardInvocation:
 other found
 other fraction
 other fragment
@@ -1042,6 +1087,7 @@ other height
 other hevc
 other hidden
 other hideClip:
+other hideModule:
 called hideSubmodule:
 other highlightColor
 other highlightsBy
@@ -1053,6 +1099,7 @@ other idle
 other image
 other imageCount
 other images
+called implementation
 other import
 called importClipsWithOptions:
 other importError
@@ -1063,6 +1110,7 @@ other imported
 other importing
 called inLowOverheadMode
 called inPoint
+other include
 other index
 other info
 called informContainedItemsAddedRemovedOrPlayEnableChanged:
@@ -1084,9 +1132,11 @@ called initWithUserDefaults
 other insert
 called insertGap
 called insertPlaceholder
+called insertSubmodule:atIndex:
 called insertWithSelectedMedia:
 other insertWithSelectedMediaAudio:
 called insertWithSelectedMediaVideo:
+other inserting
 called inspectableChannelsForIdentifier:
 other inspector
 called inspectorTabIdentifiers
@@ -1123,12 +1173,14 @@ called isConstantArtisticRetime
 called isConsumerUI
 other isDefaultAudioEffectStack
 other isDone
+called isDownloadRequiredForEffectID:
 called isEditable
 called isEnabled
 called isFlexMusicObject
 other isGap
 called isHidden
 called isKeyWindow
+called isKindOfClass:
 other isLayoutMapEnabled
 other isMainThread
 called isMediaRef
@@ -1190,6 +1242,7 @@ called lastObject
 other layer
 called layerManager
 called layoutDatabase
+called layoutDictionary
 called layoutSubtreeIfNeeded
 other left
 other leftChannel
@@ -1242,6 +1295,8 @@ other mediaObject
 called mediaRange
 called mediaType
 other mediaURL
+other median
+other memory
 called menu
 called menuForEvent:
 other menuItem
@@ -1257,6 +1312,8 @@ other metadataArray
 called meterAudioLevelsForRole:channels:peakValues:loudnessValues:
 other meterPeak
 other method
+called methodSignatureForSelector:
+other methods
 called minCurveDoubleValue
 other minDuration
 called minThumbnailCount
@@ -1266,6 +1323,9 @@ other missing
 other mixed
 other mode
 other modifySolo:
+other moduleDidHide
+other moduleDidUnhide
+called mood
 other mouseEntered
 other mouseExited
 other move
@@ -1277,6 +1337,7 @@ called mutableCopy
 other mute
 other muted
 called name
+called nameFieldStringValue
 other native
 other natural
 called naturalDuration
@@ -1306,6 +1367,7 @@ other nextKeyframe:
 other nextMarker
 other nextMarker:
 called nextObject
+other nonce
 other none
 other normal
 other normalized
@@ -1346,6 +1408,7 @@ called opacityChannel
 other open
 called openInTimeline:
 called openURL:
+called openURL:configuration:completionHandler:
 called openURLs:withApplicationAtURL:configuration:completionHandler:
 called openXMLDocumentWithURL:bundleURL:display:sender:
 other operationAddTransitionsToObjectsOnSpineObject:spineObjectsToAddTransition:before:after:spineTransitionClipsCreated:effects:transitionDuration:transitionOverlapType:reportErrors:error:
@@ -1373,6 +1436,7 @@ other output
 called outputVolume
 other overlay
 other overlays
+called overrideConnectionsModeOn
 other overwrite
 called overwriteWithSelectedMedia:
 other overwriteWithSelectedMediaAudio:
@@ -1384,6 +1448,7 @@ called panel
 other parameters
 other params
 called parent
+called parentItem
 other parentWindow
 other partial
 other paste
@@ -1392,6 +1457,7 @@ other pasteAllAttributes
 other pasteAllAttributes:
 called pasteAnchored:
 other pasteAttributes
+other pasteEffects
 other pasteSomeAttributes:
 called pasteboard
 other pasteboardTypes
@@ -1411,6 +1477,7 @@ other permission
 called persistentID
 other person
 other photo
+other phrase
 called phrases
 other pipeline
 other placeholder
@@ -1438,16 +1505,19 @@ other playReverse:
 other playRoles
 other playbackContext
 called player
+other playerDidExitFullScreen:
 called playerModule
 called playerModules
 called playerVideoModule
 called playerView
+other playerWillEnterFullScreen:
 other playhead
 other playheadMarker
 called playheadSequenceTime
 called playheadTime
 other playing
 other plugin
+other pluginId
 other plugins
 other point
 other pointer
@@ -1476,6 +1546,7 @@ called primaryObject
 other primitive
 other principalClass
 other print
+called privateCloudDatabase
 other progress
 called project
 other projectName
@@ -1498,6 +1569,7 @@ called radVolumeDidMount:
 other radio
 other random
 other randomSeed
+other randomize
 other range
 called rangeAndObjectWithRange:andObject:
 called rate
@@ -1534,11 +1606,13 @@ other removeEffects
 other removeEffects:
 called removeFavoriteAudioEffect:
 called removeFavoriteVideoEffect:
+other removeFromSupermodule
 called removeLibraryItem:error:
 called removeObjectFromContainedItemsAtIndex:
 called removeOwnedClipsObject:
 other removed
 other removedKeys
+other rename
 other renderAll
 other renderAll:
 other renderSelection:
@@ -1565,6 +1639,9 @@ other resource
 other restricted
 other result
 called results
+other retain
+other retainCount
+other retainWeakReference
 other retimeBladeSpeed
 other retimeBladeSpeed:
 other retimeCustomSpeed
@@ -1614,6 +1691,8 @@ called revealObject:andRange:atPlayhead:
 other revealProject:
 other rewind
 called rewind:
+other rewindDown:
+other rewindUp:
 other right
 other rightChannel
 other role
@@ -1631,8 +1710,10 @@ other rotation
 called rotationChannel3D
 called runLowOverHeadForTime:
 called runModal
+other runState
 other running
 other safe
+other safety
 other sampleInterval
 other sampleRate
 other save
@@ -1686,6 +1767,7 @@ called selectedItems:includeItemBeforePlayheadIfLast:
 called selectedItemsIncludingEntireRangesWithClickedItem:
 called selectedRangesOfMedia
 called selectedRangesOfMediaForTimelineEditing
+other selectedTitle
 other selection
 called selectionContext
 other selector
@@ -1726,6 +1808,7 @@ called setInPoint:outPoint:
 called setIncrementalImport:
 called setIntValue:
 called setIsSpine:
+other setLabel:
 called setLibrary:
 called setLibrarySidebarActive:
 called setMediaBrowserButtonState:
@@ -1735,6 +1818,7 @@ called setOrigin:
 called setOutputFileType:
 called setOutputURL:
 called setOutputVolume:
+called setOverrideConnections:
 called setPaused:
 called setPixelPositionAtTime:curveX:curveY:curveZ:options:
 called setPlayheadTime:
@@ -1747,6 +1831,7 @@ called setSelectionEnd:
 called setSelectionStart:
 called setSidebarHidden:
 called setSoloedObjects:
+called setState:
 called setStringValue:
 called setSuspendLayerUpdatesForAnchoredClips:
 called setTarget:
@@ -1754,6 +1839,8 @@ called setTargetPlayer:
 called setText:forField:
 called setTextString:forField:
 called setUnclippedStart:
+called setUseHUDStyle:
+other setView:
 called setViewedClips:
 called setZoomFactor:
 called setupAndPresentFirstLaunchIfNeededWithCompletionHandler:
@@ -1780,6 +1867,7 @@ other shortName
 other shortcut
 called shouldSaveToLayout
 called shouldShowFirstLaunchExperience
+other show
 other showHistogram:
 other showKeywordEditor
 other showLibraryProperties:
@@ -1798,6 +1886,7 @@ called skimmingItem
 called skimmingItemComponent
 called skimmingPlayheadTime
 called skimmingTime
+other skipped
 other slices
 other slide
 called sliderChanged:
@@ -1817,6 +1906,7 @@ called songs
 other source
 other sourceClip
 other sourceMedia
+other source_url
 other space
 other spacer
 called speaker
@@ -1827,8 +1917,9 @@ other splitEdit:
 called splitView
 other stackKey
 other stackPropertyChannels
+other stale
 other standard
-other start
+called start
 other startEditingTitleForItem:
 other startIndex
 called startListeningForApplicationDidBecomeActiveNotifications
@@ -1851,6 +1942,8 @@ called stopHandling:
 called stopLogging
 other stopPlaying
 other stopPlaying:
+other stopPlayingDown:
+other stopPlayingUp:
 other stream
 other streamAudioFlags
 other streamAudioPrivateFlags
@@ -1865,10 +1958,12 @@ other styles
 other subject
 other submenu
 called submoduleWithIdentifier:
+other submodules
 other subscribed
 called subviews
 other success
 other summary
+other supermodule
 called supportsBeatGrid
 called suspendLayerUpdatesForAnchoredClips
 other suspended
@@ -1890,6 +1985,7 @@ called targetModules
 other targetName
 called targetSequenceRecord
 called targets
+other taskProgressButton
 other taskQueue
 other template
 other tempo
@@ -1923,9 +2019,12 @@ other toggleAllSubroles:
 other toggleAudioComponents:
 other toggleAudioMeter:
 other toggleAudioScrubbingDown:
+other toggleBackgroundTasksList:
 other toggleBalanceColor:
 other toggleBeatGridDown:
 other toggleCinematicEditor:
+other toggleClipConnections
+other toggleClipConnections:
 other toggleCompareViewer:
 other toggleDupeDetection:
 other toggleEnhanceAudio:
@@ -1955,6 +2054,7 @@ other tool
 called toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:
 other topChannel
 other total
+other totalDuration
 other trace
 other trackType
 other tracks
@@ -1991,6 +2091,7 @@ other uniqueIdentifier
 other unknown
 other unload
 other unresolved
+other unset
 called unsignedIntegerValue
 other unsupported
 other untitled
@@ -2002,6 +2103,7 @@ called url
 called userInfo
 other userNotifications
 called userVisibleEffectIDs
+other utf8
 called utis
 other uuid
 called valence
@@ -2010,6 +2112,8 @@ other validate
 called validateMenuItem:
 called validateURLs:withURLsInfo:forImportToLocation:showWarnings:window:copyFiles:acceptedURLs:options:
 called value
+other values
+other verification
 other verified
 other version
 other verticalZoomToFit
@@ -2043,6 +2147,7 @@ other warning
 other warnings
 other watch
 other waveform
+other weak
 other width
 called window
 called windowController
@@ -2051,9 +2156,10 @@ other windowNumber
 other windowTitle
 other windows
 other word
+other wordCount
 called words
 other workspace
-called writeAnchoredObjects:options:
+called writeAnchoredObjects:userInfo:options:
 called writeDataForEditAction:toPasteboardWithName:
 called writeEffectIDs:project:
 called writeRangesOfMedia:options:
