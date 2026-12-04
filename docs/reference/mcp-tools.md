@@ -550,7 +550,8 @@ applyAudioFadesDirect work on the selected clip.
   for a role fader.
 - `mixer_apply_bus_effect(effect_id="" | name="", role="", dry_run=False)` — apply an audio
   effect to a role's bus.
-- `mixer_open_bus_effect(effect_index, role="")` — open FCP's editor window for a bus effect.
+- `mixer_open_bus_effect(effect_index, role="")` — open FCP's editor window for a bus effect;
+  `mixer_open_bus_effect(close=True)` closes the open audio effect editor windows.
 - `mixer_set_bus_effect_enabled(effect_index, enabled=True, role="")` — enable or disable a
   bus effect.
 - `mixer_remove_bus_effect(effect_index, role="")` — remove a bus effect.

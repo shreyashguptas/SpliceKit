@@ -45,11 +45,23 @@ NSDictionary *SpliceKit_handleCaptionsOpen(NSDictionary *params) {
         [panel showPanel];
         if (panel.status == SpliceKitCaptionStatusTranscribing) {
             alreadyTranscribing = YES;
+            // The running transcription may predate a change to the timeline.
+            if (forceRetranscribe) panel.retranscribeWhenDone = YES;
         } else if (forceRetranscribe) {
             [panel transcribeTimeline];
             startedTranscription = YES;
         } else if (panel.status == SpliceKitCaptionStatusReady && panel.words.count > 0) {
-            restoredCaptions = YES;
+            // Words the panel still holds can be from another project, or from clips
+            // deleted since: transcribe the timeline as it is instead of offering them.
+            NSString *stale = [panel staleReasonForWordsInOpenProject:panel.words];
+            if (stale) {
+                SpliceKit_log(@"[Captions] Not reusing the panel's %lu words: %@",
+                              (unsigned long)panel.words.count, stale);
+                [panel transcribeTimeline];
+                startedTranscription = YES;
+            } else {
+                restoredCaptions = YES;
+            }
         } else if (panel.status == SpliceKitCaptionStatusTranscribing) {
             alreadyTranscribing = YES;
         } else if (panel.words.count == 0) {
@@ -68,7 +80,9 @@ NSDictionary *SpliceKit_handleCaptionsOpen(NSDictionary *params) {
     if (alreadyTranscribing) {
         return @{
             @"status": @"ok",
-            @"message": @"Caption panel opened. Transcription already in progress. Use captions.getState to check progress.",
+            @"message": forceRetranscribe
+                ? @"Caption panel opened. A transcription is already running; the panel transcribes the timeline again when it finishes. Use captions.getState to check progress."
+                : @"Caption panel opened. Transcription already in progress. Use captions.getState to check progress.",
             @"transcriptionStarted": @NO,
         };
     }
@@ -654,6 +668,46 @@ BOOL SpliceKit_deleteSequenceLibraryItem(id sequence) {
     return SpliceKit_deleteSequenceLibraryItemWithUndo(sequence, NO);
 }
 
+// Remove a SpliceKit scratch project from the event that holds it, the way
+// remove_browser_clip removes a project: -[event.project removeOwnedClipsObject:]. Moving
+// it to the library trash (below) looked done for the session, but on Final Cut Pro 13 the
+// project was back after a restart, so every caption and structure-block run left one in
+// the library. Matched by object, or by its name (SpliceKit's scratch names carry a random
+// number). NO when no event holds it.
+static BOOL SpliceKit_removeProjectFromItsEvent(id sequence, NSString *projectName) {
+    id libs = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("FFLibraryDocument"),
+                                              NSSelectorFromString(@"copyActiveLibraries"));
+    if (![libs isKindOfClass:[NSArray class]]) return NO;
+    SEL removeSel = NSSelectorFromString(@"removeOwnedClipsObject:");
+    SEL eventsSel = NSSelectorFromString(@"events");
+    for (id library in (NSArray *)libs) {
+        id events = [library respondsToSelector:eventsSel] ? ((id (*)(id, SEL))objc_msgSend)(library, eventsSel) : nil;
+        if (![events isKindOfClass:[NSArray class]]) continue;
+        for (id event in (NSArray *)events) {
+            for (id item in SpliceKit_browserClipsOfEvent(event)) {
+                BOOL same = (item == sequence);
+                if (!same && projectName.length > 0 && [item respondsToSelector:@selector(displayName)]) {
+                    id name = ((id (*)(id, SEL))objc_msgSend)(item, @selector(displayName));
+                    same = [name isKindOfClass:[NSString class]] && [name isEqualToString:projectName];
+                }
+                if (!same) continue;
+                id project = [event respondsToSelector:@selector(project)]
+                    ? ((id (*)(id, SEL))objc_msgSend)(event, @selector(project)) : nil;
+                if (![project respondsToSelector:removeSel]) return NO;
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(project, removeSel, item);
+                } @catch (NSException *e) {
+                    SpliceKit_log(@"[SpliceKit] Removing scratch project '%@' from its event raised: %@",
+                                  projectName ?: @"?", e.reason);
+                    return NO;
+                }
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static BOOL SpliceKit_deleteSequenceLibraryItemWithUndo(id sequence, BOOL undoable) {
     if (!sequence) return NO;
 
@@ -662,6 +716,7 @@ static BOOL SpliceKit_deleteSequenceLibraryItemWithUndo(id sequence, BOOL undoab
     if ([sequence respondsToSelector:displayNameSel]) {
         projectName = ((id (*)(id, SEL))objc_msgSend)(sequence, displayNameSel);
     }
+    if (SpliceKit_removeProjectFromItsEvent(sequence, projectName)) return YES;
 
     id libraryItem = SpliceKit_libraryItemForSequence(sequence);
     if (!libraryItem) {
@@ -789,9 +844,19 @@ NSDictionary *SpliceKit_handleCaptionsCleanup(NSDictionary *params) {
                 for (NSArray *pair in looseProjects) {
                     if (SpliceKit_deleteSequenceLibraryItemWithUndo(pair[1], YES)) {
                         [removedNames addObject:pair[0]];
-                    } else {
-                        [failedNames addObject:pair[0]];
+                        continue;
                     }
+                    // The event lists a project by an entry that has no project record of
+                    // its own (always so for one Final Cut Pro has not loaded): remove it the
+                    // way remove_browser_clip does, which works on that entry.
+                    NSString *entryHandle = SpliceKit_storeHandle(pair[1]);
+                    NSDictionary *viaBrowser = entryHandle.length > 0
+                        ? (SpliceKit_handleMediaRemoveClip(@{@"handle": entryHandle, @"includeProjects": @YES}) ?: @{})
+                        : @{};
+                    NSArray *removedList = [viaBrowser[@"removed"] isKindOfClass:[NSArray class]] ? viaBrowser[@"removed"] : @[];
+                    BOOL removed = removedList.count > 0;
+                    if (removed) [removedNames addObject:pair[0]];
+                    else [failedNames addObject:pair[0]];
                 }
                 for (NSUInteger i = 0; i < eventsToRemove.count; i++) {
                     NSString *eventName = foundEvents[i];

@@ -6,6 +6,7 @@
 //
 
 #import "SpliceKitCaptionPanel+Private.h"
+#import "SpliceKitServerInternal.h"
 
 @implementation SpliceKitCaptionPanel (Timeline)
 
@@ -801,37 +802,28 @@ static id SpliceKitCaption_primaryObjectForSequence(id sequence) {
     return ((id (*)(id, SEL))objc_msgSend)(sequence, primarySel);
 }
 
-static NSUInteger SpliceKitCaption_removeExistingCaptionStorylines(id sequence, NSString *storylineName) {
+// The caption storylines a previous run left on the timeline, by name.
+static NSArray *SpliceKitCaption_existingCaptionStorylines(id sequence, NSString *storylineName) {
     id primary = SpliceKitCaption_primaryObjectForSequence(sequence);
-    if (!primary) return 0;
+    if (!primary) return @[];
 
     SEL itemsSel = NSSelectorFromString(@"containedItems");
     NSArray *items = [primary respondsToSelector:itemsSel]
         ? ((id (*)(id, SEL))objc_msgSend)(primary, itemsSel)
         : nil;
-    if (![items isKindOfClass:[NSArray class]] || items.count == 0) return 0;
+    if (![items isKindOfClass:[NSArray class]] || items.count == 0) return @[];
 
-    NSUInteger removed = 0;
+    NSMutableArray *found = [NSMutableArray array];
     SEL anchoredSel = NSSelectorFromString(@"anchoredItems");
     SEL displayNameSel = NSSelectorFromString(@"displayName");
-    SEL removeAnchoredItemsSel = NSSelectorFromString(@"removeAnchoredItemsObject:");
-    SEL removeAnchoredSel = NSSelectorFromString(@"removeAnchoredObject:");
-
     for (id item in items) {
         if (![item respondsToSelector:anchoredSel]) continue;
         id anchoredRaw = ((id (*)(id, SEL))objc_msgSend)(item, anchoredSel);
-        NSArray *anchored = nil;
-        if ([anchoredRaw isKindOfClass:[NSSet class]]) {
-            anchored = [(NSSet *)anchoredRaw allObjects];
-        } else if ([anchoredRaw isKindOfClass:[NSArray class]]) {
-            anchored = anchoredRaw;
-        }
-        if (anchored.count == 0) continue;
-
+        NSArray *anchored = [anchoredRaw isKindOfClass:[NSSet class]] ? [(NSSet *)anchoredRaw allObjects]
+                          : ([anchoredRaw isKindOfClass:[NSArray class]] ? anchoredRaw : @[]);
         for (id anchoredObject in anchored) {
             NSString *className = NSStringFromClass([anchoredObject class]) ?: @"";
             if (![className containsString:@"Collection"]) continue;
-
             NSString *displayName = nil;
             @try {
                 if ([anchoredObject respondsToSelector:displayNameSel]) {
@@ -839,20 +831,11 @@ static NSUInteger SpliceKitCaption_removeExistingCaptionStorylines(id sequence, 
                     if ([name isKindOfClass:[NSString class]]) displayName = name;
                 }
             } @catch (NSException *e) {}
-
             if (storylineName.length > 0 && ![displayName isEqualToString:storylineName]) continue;
-
-            if ([item respondsToSelector:removeAnchoredItemsSel]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(item, removeAnchoredItemsSel, anchoredObject);
-                removed++;
-            } else if ([item respondsToSelector:removeAnchoredSel]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(item, removeAnchoredSel, anchoredObject);
-                removed++;
-            }
+            if (![found containsObject:anchoredObject]) [found addObject:anchoredObject];
         }
     }
-
-    return removed;
+    return found;
 }
 
 static BOOL SpliceKitCaption_isGeneratorTitleObject(id obj);
@@ -1068,12 +1051,13 @@ NSArray *SpliceKitCaption_allSequences(void) {
 }
 
 id SpliceKitCaption_findSequenceByPrefix(NSString *prefix) {
+    NSMutableArray *matches = [NSMutableArray array];
     for (id seq in SpliceKitCaption_allSequences()) {
         NSString *seqName = ((id (*)(id, SEL))objc_msgSend)(seq,
             NSSelectorFromString(@"displayName"));
-        if ([seqName hasPrefix:prefix]) return seq;
+        if ([seqName isKindOfClass:[NSString class]] && [seqName hasPrefix:prefix]) [matches addObject:seq];
     }
-    return nil;
+    return SpliceKit_preferredSequence(matches);
 }
 
 id SpliceKitCaption_currentSequence(void) {
@@ -1402,14 +1386,26 @@ BOOL SpliceKitCaption_pollMainThread(BOOL (^condition)(void), double timeoutSec,
     __block NSArray *pasteboardTypes = nil;
     __block NSUInteger removedExistingCaptionCollections = 0;
 
+    // Replacing captions from an earlier run: delete their storyline and paste the new one
+    // as one undo step ("Insert Captions").
+    __block BOOL openedReplaceGroup = NO;
+    __block id replaceSequence = nil;
+    __block CMTime savedPlayhead = kCMTimeInvalid;
     SpliceKit_executeOnMainThread(^{
         id sequence = SpliceKitCaption_currentSequence();
         if (!sequence) return;
-        removedExistingCaptionCollections += SpliceKitCaption_removeExistingCaptionStorylines(
-            sequence, SpliceKitLegacyCaptionStorylineName());
-        removedExistingCaptionCollections += SpliceKitCaption_removeExistingCaptionStorylines(
-            sequence, kSpliceKitCaptionStorylineName);
-        if (removedExistingCaptionCollections > 0) {
+        // Nothing to paste into: keep the previous captions rather than delete them first.
+        if (![[NSApplication sharedApplication] targetForAction:NSSelectorFromString(@"pasteAnchored:") to:nil from:nil]) return;
+        NSMutableArray *previous = [NSMutableArray array];
+        [previous addObjectsFromArray:SpliceKitCaption_existingCaptionStorylines(
+            sequence, SpliceKitLegacyCaptionStorylineName())];
+        [previous addObjectsFromArray:SpliceKitCaption_existingCaptionStorylines(
+            sequence, kSpliceKitCaptionStorylineName)];
+        if (previous.count == 0) return;
+        replaceSequence = sequence;
+        openedReplaceGroup = SpliceKit_internalBeginEditGroupIfNeeded(sequence, @"Insert Captions");
+        if (SpliceKit_deleteTimelineObjects(sequence, previous)) {
+            removedExistingCaptionCollections = previous.count;
             SpliceKit_log(@"[Captions][Native] Removed %lu existing caption storyline(s) before paste",
                           (unsigned long)removedExistingCaptionCollections);
         }
@@ -1430,13 +1426,18 @@ BOOL SpliceKitCaption_pollMainThread(BOOL (^condition)(void), double timeoutSec,
         SpliceKit_log(@"[Captions][Native] pasteboard types=%@ targetForPasteAnchored=%@",
                       pasteboardTypes, pasteTarget ?: @"(nil)");
 
+        // pasteAnchored: places the storyline at the playhead, and caption times count
+        // from the project's first frame: the playhead goes there (put back afterwards).
         id tm = SpliceKit_getActiveTimelineModule();
         if (tm) {
-            CMTime zeroTime = SpliceKitCaption_makeFrameAlignedCMTime(0, fdN, fdD);
+            if ([tm respondsToSelector:@selector(playheadTime)]) {
+                savedPlayhead = ((CMTime (*)(id, SEL))STRET_MSG)(tm, @selector(playheadTime));
+            }
+            CMTime startTime = SpliceKit_projectStartTime(SpliceKitCaption_currentSequence());
             SEL setSel = NSSelectorFromString(@"setPlayheadTime:");
             if ([tm respondsToSelector:setSel]) {
-                ((void (*)(id, SEL, CMTime))objc_msgSend)(tm, setSel, zeroTime);
-                SpliceKit_log(@"[Captions][Native] Set playhead time to %@", SpliceKitCaption_formatCMTime(zeroTime));
+                ((void (*)(id, SEL, CMTime))objc_msgSend)(tm, setSel, startTime);
+                SpliceKit_log(@"[Captions][Native] Set playhead time to %@", SpliceKitCaption_formatCMTime(startTime));
             }
         }
         [[NSApplication sharedApplication] sendAction:NSSelectorFromString(@"deselectAll:")
@@ -1446,9 +1447,20 @@ BOOL SpliceKitCaption_pollMainThread(BOOL (^condition)(void), double timeoutSec,
     [NSThread sleepForTimeInterval:0.2];
 
     SpliceKit_executeOnMainThread(^{
-        pasteHandled = [[NSApplication sharedApplication]
-            sendAction:NSSelectorFromString(@"pasteAnchored:")
-                    to:nil from:nil];
+        @try {
+            pasteHandled = [[NSApplication sharedApplication]
+                sendAction:NSSelectorFromString(@"pasteAnchored:")
+                        to:nil from:nil];
+        } @finally {
+            if (openedReplaceGroup) {
+                SpliceKit_internalEndEditGroupIfOpened(replaceSequence, SpliceKit_getActiveTimelineModule(),
+                                                       @"Insert Captions", YES);
+            }
+        }
+        id tm = SpliceKit_getActiveTimelineModule();
+        if (CMTIME_IS_VALID(savedPlayhead) && [tm respondsToSelector:@selector(setPlayheadTime:)]) {
+            ((void (*)(id, SEL, CMTime))objc_msgSend)(tm, @selector(setPlayheadTime:), savedPlayhead);
+        }
     });
 
     [NSThread sleepForTimeInterval:0.6];

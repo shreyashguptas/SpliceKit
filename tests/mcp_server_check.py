@@ -427,6 +427,7 @@ def overrides(workdir: Path) -> dict[str, dict]:
         "import_media": {"path": str(workdir / "clip.mov")},
         "remove_browser_clip": {"name": "clip"},
         "set_caption_words": {"words": '[{"text": "Check", "start": 0.0, "end": 1.0}]'},
+        "paste_fcpxml": {"xml": "<fcpxml version=\"1.11\"/>"},
         "add_clip_to_timeline": {"handle": "obj_5", "edit": "insert", "start_seconds": 12.0,
                                  "end_seconds": 18.0, "at_seconds": 45.0},
         # These run a local analysis binary (~/Applications/SpliceKit/tools/...) on the

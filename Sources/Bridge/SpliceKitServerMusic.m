@@ -713,27 +713,22 @@ id SpliceKit_findSequenceNamedInActiveLibraries(NSString *projectName) {
         }
         if (![seqArray isKindOfClass:[NSArray class]]) continue;
 
-        // First pass: exact match
-        for (id seq in (NSArray *)seqArray) {
-            NSString *seqName = nil;
-            if ([seq respondsToSelector:@selector(displayName)]) {
-                seqName = ((id (*)(id, SEL))objc_msgSend)(seq, @selector(displayName));
-            }
-            if (seqName && [seqName isEqualToString:projectName]) {
-                return seq;
-            }
-        }
-        // Second pass: case-insensitive substring match
+        // Exact name first, then a case-insensitive part of the name; of several (each
+        // project is listed twice, see SpliceKit_preferredSequence) the real project.
+        NSMutableArray *exact = [NSMutableArray array];
+        NSMutableArray *partial = [NSMutableArray array];
         NSString *lowerProjectName = [projectName lowercaseString];
         for (id seq in (NSArray *)seqArray) {
             NSString *seqName = nil;
             if ([seq respondsToSelector:@selector(displayName)]) {
                 seqName = ((id (*)(id, SEL))objc_msgSend)(seq, @selector(displayName));
             }
-            if (seqName && [[seqName lowercaseString] containsString:lowerProjectName]) {
-                return seq;
-            }
+            if (![seqName isKindOfClass:[NSString class]]) continue;
+            if ([seqName isEqualToString:projectName]) [exact addObject:seq];
+            else if ([[seqName lowercaseString] containsString:lowerProjectName]) [partial addObject:seq];
         }
+        if (exact.count > 0) return SpliceKit_preferredSequence(exact);
+        if (partial.count > 0) return SpliceKit_preferredSequence(partial);
     }
 
     return nil;
@@ -771,7 +766,27 @@ static CMTime SpliceKit_addSecondsToCMTime(CMTime base, double seconds) {
 
 static id SpliceKit_findAssemblyEvent(NSArray *events, NSString *eventName) {
     if (![events isKindOfClass:[NSArray class]] || events.count == 0) return nil;
-    if (eventName.length == 0) return events.firstObject;
+    if (eventName.length == 0) {
+        // No event named: the event of the project that is open (where the song is), not
+        // the library's first event, which can be one of SpliceKit's scratch events
+        // ("SpliceKit Structure", "SpliceKit Captions"): new projects landed there and
+        // cleanup_temp_projects could then no longer clear it.
+        id tm = SpliceKit_getActiveTimelineModule();
+        id open = [tm respondsToSelector:@selector(sequence)] ? ((id (*)(id, SEL))objc_msgSend)(tm, @selector(sequence)) : nil;
+        NSString *openName = SpliceKit_displayNameForItem(open);
+        if (openName.length > 0) {
+            for (id event in events) {
+                for (id item in SpliceKit_browserClipsOfEvent(event)) {
+                    if ([SpliceKit_displayNameForItem(item) isEqualToString:openName]) return event;
+                }
+            }
+        }
+        for (id event in events) {
+            NSString *name = SpliceKit_displayNameForItem(event);
+            if (![name hasPrefix:@"SpliceKit Structure"] && ![name hasPrefix:@"SpliceKit Captions"]) return event;
+        }
+        return events.firstObject;
+    }
 
     NSString *needle = [eventName lowercaseString];
     for (id event in events) {
@@ -848,6 +863,44 @@ static NSDictionary *SpliceKit_createNativeProjectSequence(NSString *projectName
         diag[@"error"] = @"Created project but failed to load it into the active editor";
     }
     return diag;
+}
+
+// Length of the timeline's primary storyline, and how many items are connected to it,
+// in seconds / count; used to check that an edit really added something.
+static double SpliceKit_musicPrimaryLengthSeconds(id timeline) {
+    id sequence = [timeline respondsToSelector:@selector(sequence)]
+        ? ((id (*)(id, SEL))objc_msgSend)(timeline, @selector(sequence)) : nil;
+    id primary = [sequence respondsToSelector:@selector(primaryObject)]
+        ? ((id (*)(id, SEL))objc_msgSend)(sequence, @selector(primaryObject)) : nil;
+    if (![primary respondsToSelector:@selector(duration)]) return 0;
+    CMTime d = ((CMTime (*)(id, SEL))STRET_MSG)(primary, @selector(duration));
+    return (d.timescale > 0) ? (double)d.value / (double)d.timescale : 0;
+}
+
+static NSArray *SpliceKit_musicConnectedItems(id timeline) {
+    id sequence = [timeline respondsToSelector:@selector(sequence)]
+        ? ((id (*)(id, SEL))objc_msgSend)(timeline, @selector(sequence)) : nil;
+    id primary = [sequence respondsToSelector:@selector(primaryObject)]
+        ? ((id (*)(id, SEL))objc_msgSend)(sequence, @selector(primaryObject)) : nil;
+    NSArray *items = [primary respondsToSelector:@selector(containedItems)]
+        ? ((id (*)(id, SEL))objc_msgSend)(primary, @selector(containedItems)) : nil;
+    NSMutableArray *connected = [NSMutableArray array];
+    // Also what is anchored to the storyline itself (FCP 13 attaches a connected clip
+    // there when no clip lies under it).
+    NSMutableArray *owners = [NSMutableArray arrayWithArray:[items isKindOfClass:[NSArray class]] ? items : @[]];
+    if (primary) [owners addObject:primary];
+    for (id item in owners) {
+        id anchored = [item respondsToSelector:NSSelectorFromString(@"anchoredItems")]
+            ? ((id (*)(id, SEL))objc_msgSend)(item, NSSelectorFromString(@"anchoredItems")) : nil;
+        NSArray *list = [anchored isKindOfClass:[NSSet class]] ? [(NSSet *)anchored allObjects]
+                      : ([anchored isKindOfClass:[NSArray class]] ? anchored : @[]);
+        [connected addObjectsFromArray:list];
+    }
+    return connected;
+}
+
+static NSUInteger SpliceKit_musicConnectedCount(id timeline) {
+    return SpliceKit_musicConnectedItems(timeline).count;
 }
 
 static NSDictionary *SpliceKit_performPreparedMediaEdit(id timeline,
@@ -1775,32 +1828,42 @@ NSDictionary *SpliceKit_handleAssembleRandomClipsToBeats(NSDictionary *params) {
                     segmentRange.start = SpliceKit_addSecondsToCMTime(sourceClipRange.start, inSeconds);
                     segmentRange.duration = SpliceKit_makeCMTimeWithTimescale(durationSeconds, segmentTimescale);
 
-                    NSDictionary *sourcePrep = SpliceKit_prepareBrowserClipSourceForInsertion(sourceClip, segmentRange, NO) ?: @{};
-                    if (![sourcePrep[@"ok"] boolValue]) {
-                        entry[@"status"] = @"failed";
-                        entry[@"reason"] = [sourcePrep[@"error"] isKindOfClass:[NSString class]]
-                            ? sourcePrep[@"error"] : @"Failed to prepare the browser clip segment";
-                        failedSegments++;
-                        continue;
+                    // Append through browser.placeClip (add_clip_to_timeline's path), and
+                    // count it only when the primary storyline really got longer: the
+                    // edit-action path below reported success on Final Cut Pro 13 while
+                    // adding nothing, so every "built" project came out empty.
+                    double lengthBefore = SpliceKit_musicPrimaryLengthSeconds(buildTimeline);
+                    double addedTolerance = frameSeconds * 0.5;
+                    NSDictionary *placed = SpliceKit_handleBrowserPlaceClipEdit(@{
+                        @"edit": @"append",
+                        @"handle": clipHandle,
+                        @"inSeconds": @(inSeconds),
+                        @"outSeconds": @(inSeconds + durationSeconds),
+                    }) ?: @{};
+                    NSString *nativeAction = @"browser.placeClip append";
+                    // placeClip verifies its own placement; only when it placed nothing and
+                    // the storyline did not grow is the older path tried (never both, or the
+                    // segment could go in twice).
+                    BOOL placedByBrowser = [placed[@"placedCount"] integerValue] > 0;
+                    if (!placedByBrowser && SpliceKit_musicPrimaryLengthSeconds(buildTimeline) <= lengthBefore + addedTolerance) {
+                        NSDictionary *sourcePrep = SpliceKit_prepareBrowserClipSourceForInsertion(sourceClip, segmentRange, NO) ?: @{};
+                        if ([sourcePrep[@"ok"] boolValue]) {
+                            SpliceKit_performPreparedMediaEdit(
+                                buildTimeline, 2, NO, @"all", NO,
+                                SpliceKit_makeCMTimeWithTimescale(0.0, frameDuration.timescale));
+                            nativeAction = @"appendWithSelectedMedia:";
+                        }
                     }
-
-                    NSDictionary *editDiag = SpliceKit_performPreparedMediaEdit(
-                        buildTimeline,
-                        2,
-                        NO,
-                        @"all",
-                        NO,
-                        SpliceKit_makeCMTimeWithTimescale(0.0, frameDuration.timescale));
-                    if (![editDiag[@"ok"] boolValue]) {
+                    if (!placedByBrowser && SpliceKit_musicPrimaryLengthSeconds(buildTimeline) <= lengthBefore + addedTolerance) {
                         entry[@"status"] = @"failed";
-                        entry[@"reason"] = [editDiag[@"error"] isKindOfClass:[NSString class]]
-                            ? editDiag[@"error"] : @"Native append edit failed";
+                        entry[@"reason"] = [placed[@"error"] isKindOfClass:[NSString class]]
+                            ? placed[@"error"] : @"Final Cut Pro added nothing for this segment";
                         failedSegments++;
                         continue;
                     }
 
                     entry[@"status"] = @"applied";
-                    entry[@"nativeAction"] = @"appendWithSelectedMedia:";
+                    entry[@"nativeAction"] = nativeAction;
                     builtDurationFrames += [entry[@"durationFrames"] longLongValue];
                     appliedSegments++;
                 }
@@ -1817,24 +1880,69 @@ NSDictionary *SpliceKit_handleAssembleRandomClipsToBeats(NSDictionary *params) {
                 CMTimeRange songInsertRange = sourceClipRange;
                 songInsertRange.duration = SpliceKit_makeCMTimeWithTimescale(targetSongSeconds, songTimescale);
 
-                songAudioPrep = SpliceKit_prepareBrowserClipSourceForInsertion(sourceInsertObject, songInsertRange, YES) ?: @{};
-                if (![songAudioPrep[@"ok"] boolValue]) {
-                    songAudioError = [songAudioPrep[@"error"] isKindOfClass:[NSString class]]
-                        ? songAudioPrep[@"error"] : @"Could not prepare the source song for insertion";
-                } else {
-                    CMTime zero = SpliceKit_makeCMTimeWithTimescale(0.0, frameDuration.timescale);
-                    songAudioEdit = SpliceKit_performPreparedMediaEdit(
-                        buildTimeline,
-                        3,
-                        NO,
-                        @"audio",
-                        YES,
-                        zero) ?: @{};
-                    songAudioInserted = [songAudioEdit[@"ok"] boolValue];
-                    if (!songAudioInserted) {
-                        songAudioError = [songAudioEdit[@"error"] isKindOfClass:[NSString class]]
-                            ? songAudioEdit[@"error"] : @"Native song connect edit failed";
-                    } else {
+                // Connect the song under the cut at its start: browser.placeClip first, then
+                // the edit-action path; it counts only if a connected item appeared.
+                CMTime zero = SpliceKit_makeCMTimeWithTimescale(0.0, frameDuration.timescale);
+                NSUInteger connectedBefore = SpliceKit_musicConnectedCount(buildTimeline);
+                NSString *songHandle = SpliceKit_storeHandle(sourceInsertObject);
+                double songIn = SpliceKit_secondsFromTime(songInsertRange.start) - SpliceKit_secondsFromTime(sourceClipRange.start);
+                NSDictionary *songPlaced = songHandle.length > 0 ? (SpliceKit_handleBrowserPlaceClipEdit(@{
+                    @"edit": @"connect",
+                    @"handle": songHandle,
+                    @"inSeconds": @(MAX(0.0, songIn)),
+                    @"outSeconds": @(MAX(0.0, songIn) + targetSongSeconds),
+                    @"atSeconds": @0,
+                }) ?: @{}) : @{};
+                songAudioInserted = [songPlaced[@"placedCount"] integerValue] > 0 ||
+                                    SpliceKit_musicConnectedCount(buildTimeline) > connectedBefore;
+                if (!songAudioInserted && songHandle.length > 0) {
+                    // A song that is a clip on another project's timeline takes no range
+                    // (Final Cut Pro refuses writeRangesOfMedia: for it): connect the whole
+                    // clip, then cut its end at the cut's length.
+                    NSArray *before = SpliceKit_musicConnectedItems(buildTimeline);
+                    NSDictionary *wholePlaced = SpliceKit_handleBrowserPlaceClipEdit(@{
+                        @"edit": @"connect", @"handle": songHandle, @"atSeconds": @0,
+                    }) ?: @{};
+                    id added = nil;
+                    for (id item in SpliceKit_musicConnectedItems(buildTimeline)) {
+                        if (![before containsObject:item]) { added = item; break; }
+                    }
+                    songAudioInserted = (added != nil) || [wholePlaced[@"placedCount"] integerValue] > 0;
+                    if (!songAudioInserted && [wholePlaced[@"error"] isKindOfClass:[NSString class]]) {
+                        songPlaced = wholePlaced;
+                    }
+                    if (added && [added respondsToSelector:@selector(duration)]) {
+                        CMTime d = ((CMTime (*)(id, SEL))STRET_MSG)(added, @selector(duration));
+                        double addedSeconds = d.timescale > 0 ? (double)d.value / (double)d.timescale : 0;
+                        if (addedSeconds > targetSongSeconds + frameSeconds * 0.5) {
+                            NSDictionary *trimmed = SpliceKit_handleTimelineTrimClip(@{
+                                @"handle": SpliceKit_storeHandle(added) ?: @"",
+                                @"edge": @"end",
+                                @"toSeconds": @(targetSongSeconds),
+                            }) ?: @{};
+                            if (trimmed[@"error"]) {
+                                songAudioError = [NSString stringWithFormat:@"The song was connected but not cut to the cut's length: %@",
+                                                  trimmed[@"error"]];
+                            }
+                        }
+                    }
+                }
+                if (!songAudioInserted) {
+                    songAudioPrep = SpliceKit_prepareBrowserClipSourceForInsertion(sourceInsertObject, songInsertRange, YES) ?: @{};
+                    if ([songAudioPrep[@"ok"] boolValue]) {
+                        songAudioEdit = SpliceKit_performPreparedMediaEdit(
+                            buildTimeline, 3, NO, @"audio", YES, zero) ?: @{};
+                    }
+                    songAudioInserted = SpliceKit_musicConnectedCount(buildTimeline) > connectedBefore;
+                }
+                if (!songAudioInserted) {
+                    songAudioError = [songPlaced[@"error"] isKindOfClass:[NSString class]]
+                        ? songPlaced[@"error"]
+                        : ([songAudioPrep[@"error"] isKindOfClass:[NSString class]]
+                            ? songAudioPrep[@"error"] : @"Final Cut Pro did not connect the song");
+                }
+                if (songAudioInserted) {
+                    {
                         SEL setPlayheadSel = NSSelectorFromString(@"setPlayheadTime:");
                         if ([buildTimeline respondsToSelector:setPlayheadSel]) {
                             ((void (*)(id, SEL, CMTime))objc_msgSend)(buildTimeline, setPlayheadSel, zero);

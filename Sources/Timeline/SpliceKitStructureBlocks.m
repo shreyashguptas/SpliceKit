@@ -13,6 +13,7 @@
 #import "SpliceKit.h"
 #import "SpliceKitServerHandlers.h"
 #import "SpliceKitTime.h"
+#import "SpliceKitServerInternal.h"
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -44,11 +45,9 @@ static NSUInteger SB_removeStoryline(id sequence, NSString *name) {
         ? ((id (*)(id, SEL))objc_msgSend)(primary, itemsSel) : nil;
     if (![items isKindOfClass:[NSArray class]]) return 0;
 
-    NSUInteger removed = 0;
+    NSMutableArray *toDelete = [NSMutableArray array];
     SEL anchoredSel = NSSelectorFromString(@"anchoredItems");
     SEL displayNameSel = NSSelectorFromString(@"displayName");
-    SEL removeSel1 = NSSelectorFromString(@"removeAnchoredItemsObject:");
-    SEL removeSel2 = NSSelectorFromString(@"removeAnchoredObject:");
 
     for (id item in items) {
         if (![item respondsToSelector:anchoredSel]) continue;
@@ -74,16 +73,12 @@ static NSUInteger SB_removeStoryline(id sequence, NSString *name) {
 
             if (name.length > 0 && ![dn isEqualToString:name]) continue;
 
-            if ([item respondsToSelector:removeSel1]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(item, removeSel1, obj);
-                removed++;
-            } else if ([item respondsToSelector:removeSel2]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(item, removeSel2, obj);
-                removed++;
-            }
+            if (![toDelete containsObject:obj]) [toDelete addObject:obj];
         }
     }
-    return removed;
+    // Through Final Cut Pro's own delete: removing them from anchoredItems directly left
+    // objects the renderer still pointed at (crashes on 13.0).
+    return SpliceKit_deleteTimelineObjects(sequence, toDelete) ? toDelete.count : 0;
 }
 
 static BOOL SB_hasStoryline(id sequence) {
@@ -143,12 +138,15 @@ static id SB_findSequenceByPrefix(NSString *prefix) {
         NSArray *seqs = [seqSet isKindOfClass:[NSSet class]]
             ? [(NSSet *)seqSet allObjects]
             : ([seqSet isKindOfClass:[NSArray class]] ? seqSet : nil);
+        NSMutableArray *matches = [NSMutableArray array];
         for (id seq in seqs) {
             SEL dnSel = NSSelectorFromString(@"displayName");
             if (![seq respondsToSelector:dnSel]) continue;
             NSString *name = ((id (*)(id, SEL))objc_msgSend)(seq, dnSel);
-            if ([name hasPrefix:prefix]) return seq;
+            if ([name isKindOfClass:[NSString class]] && [name hasPrefix:prefix]) [matches addObject:seq];
         }
+        id best = SpliceKit_preferredSequence(matches);
+        if (best) return best;
     }
     return nil;
 }
@@ -165,12 +163,14 @@ NSDictionary *SpliceKit_handleStructureGenerateCaptions(NSDictionary *params) {
     // Get timeline frame duration
     __block int fdN = 100, fdD = 2400;
     __block NSString *userSequenceName = nil;
+    __block id userSequenceAtStart = nil;   // switched back to by object, not by name
 
     SpliceKit_executeOnMainThread(^{
         id tm = SpliceKit_getActiveTimelineModule();
         if (!tm) return;
         id seq = ((id (*)(id, SEL))objc_msgSend)(tm, @selector(sequence));
         if (!seq) return;
+        userSequenceAtStart = seq;
 
         CMTime fd = SpliceKit_sequenceFrameDuration(seq);
         if (fd.timescale > 0) { fdN = (int)fd.value; fdD = fd.timescale; }
@@ -352,14 +352,16 @@ NSDictionary *SpliceKit_handleStructureGenerateCaptions(NSDictionary *params) {
                 id seqSet = ((id (*)(id, SEL))objc_msgSend)(lib, deepSel);
                 NSArray *seqs = [seqSet isKindOfClass:[NSSet class]]
                     ? [(NSSet *)seqSet allObjects] : seqSet;
+                NSMutableArray *named = [NSMutableArray array];
                 for (id seq in seqs) {
                     NSString *name = ((id (*)(id, SEL))objc_msgSend)(seq,
                         NSSelectorFromString(@"displayName"));
-                    if ([name isEqualToString:userSequenceName]) {
-                        userSeq = seq;
-                        break;
-                    }
+                    if ([name isEqualToString:userSequenceName]) [named addObject:seq];
                 }
+                // The project that was open before switching, when it is still there:
+                // another project of the same name must not receive the blocks.
+                userSeq = (userSequenceAtStart && [named containsObject:userSequenceAtStart])
+                    ? userSequenceAtStart : SpliceKit_preferredSequence(named);
                 if (userSeq) break;
             }
         }
@@ -392,19 +394,25 @@ NSDictionary *SpliceKit_handleStructureGenerateCaptions(NSDictionary *params) {
 
     [NSThread sleepForTimeInterval:0.5];
 
-    // Paste captions
+    // Paste the blocks at the project's first frame: their times count from the scratch
+    // project's start, and paste places them at the playhead.
     SpliceKit_executeOnMainThread(^{
         [NSApp sendAction:NSSelectorFromString(@"deselectAll:") to:nil from:nil];
     });
     [NSThread sleepForTimeInterval:0.2];
     SpliceKit_executeOnMainThread(^{
-        [NSApp sendAction:NSSelectorFromString(@"paste:") to:nil from:nil];
+        SpliceKit_pasteAtProjectStart();
     });
     [NSThread sleepForTimeInterval:0.5];
 
     // Clean up temp project
     SpliceKit_executeOnMainThread(^{
-        id tempToDelete = SB_findSequenceByPrefix(tempName);
+        // The scratch project found before switching: once the user's project is back,
+        // it is no longer loaded and a search by name can miss it (it was left behind).
+        id tempToDelete = tempSeq ?: SB_findSequenceByPrefix(tempName);
+        if (!tempToDelete) {
+            SpliceKit_log(@"[Structure] Warning: scratch project '%@' not found to remove", tempName);
+        }
         if (tempToDelete && !SB_deleteSequence(tempToDelete)) {
             NSString *name = ((id (*)(id, SEL))objc_msgSend)(tempToDelete,
                 NSSelectorFromString(@"displayName"));
@@ -439,7 +447,13 @@ NSDictionary *SpliceKit_handleStructureRemove(NSDictionary *params) {
     SpliceKit_executeOnMainThread(^{
         id sequence = SB_currentSequence();
         if (!sequence) { result = @{@"error": @"No active timeline"}; return; }
-        removed = SB_removeStoryline(sequence, kStructureStorylineName);
+        BOOL opened = SpliceKit_internalBeginEditGroupIfNeeded(sequence, @"Remove Structure Blocks");
+        @try {
+            removed = SB_removeStoryline(sequence, kStructureStorylineName);
+        } @finally {
+            if (opened) SpliceKit_internalEndEditGroupIfOpened(sequence, SpliceKit_getActiveTimelineModule(),
+                                                               @"Remove Structure Blocks", YES);
+        }
     });
 
     if (result) return result;

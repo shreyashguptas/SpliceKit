@@ -419,7 +419,16 @@ NSDictionary *SpliceKit_handleFCPXMLImportStatus(NSDictionary *params) {
 //
 
 NSDictionary *SpliceKit_handlePasteboardImportXML(NSDictionary *params) {
-    NSString *xml = params[@"xml"];
+    NSString *xml = [params[@"xml"] isKindOfClass:[NSString class]] && [params[@"xml"] length] > 0
+        ? params[@"xml"] : nil;
+    // Without xml this imported whatever FCPXML was on the clipboard, which can be one a
+    // previous SpliceKit step left there: an empty call put an unexpected project in the
+    // library. The clipboard is used only when asked for.
+    BOOL fromClipboard = [params[@"fromClipboard"] respondsToSelector:@selector(boolValue)] &&
+                         [params[@"fromClipboard"] boolValue];
+    if (!xml && !fromClipboard) {
+        return @{@"error": @"xml parameter required (the FCPXML to paste), or fromClipboard: true to import the FCPXML on the clipboard"};
+    }
     double mainThreadTimeout = [params[@"mainThreadTimeout"] doubleValue];
     if (mainThreadTimeout <= 0) mainThreadTimeout = 20.0;
 
@@ -823,14 +832,13 @@ BOOL SpliceKit_convertFCPXMLToNativeClipboard(void) {
             id seqs = ((id (*)(id, SEL))objc_msgSend)(lib,
                 NSSelectorFromString(@"_deepLoadedSequences"));
             if (!seqs) continue;
+            NSMutableArray *named = [NSMutableArray array];
             for (id seq in (NSSet *)seqs) {
                 NSString *name = ((id (*)(id, SEL))objc_msgSend)(seq,
                     NSSelectorFromString(@"displayName"));
-                if (name && [name isEqualToString:tempProjectName]) {
-                    tempSeq = seq;
-                    break;
-                }
+                if (name && [name isEqualToString:tempProjectName]) [named addObject:seq];
             }
+            tempSeq = SpliceKit_preferredSequence(named);
         }
         if (!tempSeq) {
             SpliceKit_log(@"[FCPXMLPaste] Temp project '%@' not found", tempProjectName);

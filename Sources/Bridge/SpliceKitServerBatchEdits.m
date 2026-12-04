@@ -950,10 +950,20 @@ NSDictionary *SpliceKit_handleTrimClipsToBeats(NSDictionary *params) {
             NSMutableArray<NSDictionary *> *plan = [NSMutableArray array];
             uint64_t rngState = (uint64_t)randomSeed;
             NSUInteger planned = 0;
+            // The trims are ripple trims: each one on the primary storyline moves every
+            // clip after it earlier by the amount trimmed. Plan each clip where it will be
+            // when its turn comes (it used to be planned where it was before any trim, so
+            // every clip after the first trimmed one ended off the beat).
+            NSMutableArray<NSArray<NSNumber *> *> *plannedSpineTrims = [NSMutableArray array]; // [originalEnd, amount]
 
             for (NSDictionary *entry in targetEntries) {
-                double clipStart = [entry[@"start"] doubleValue];
-                double clipEnd = [entry[@"end"] doubleValue];
+                double rippleShift = 0.0;
+                double originalStart = [entry[@"start"] doubleValue];
+                for (NSArray<NSNumber *> *trim in plannedSpineTrims) {
+                    if (trim[0].doubleValue <= originalStart + frameSeconds * 0.25) rippleShift += trim[1].doubleValue;
+                }
+                double clipStart = originalStart - rippleShift;
+                double clipEnd = [entry[@"end"] doubleValue] - rippleShift;
                 double currentDuration = clipEnd - clipStart;
                 NSString *name = entry[@"name"] ?: @"";
                 NSString *handle = SpliceKit_storeHandle(entry[@"item"]);
@@ -1058,6 +1068,9 @@ NSDictionary *SpliceKit_handleTrimClipsToBeats(NSDictionary *params) {
                 }
 
                 double trimAmount = clipEnd - targetSec;
+                if ([entry[@"lane"] integerValue] == 0) {
+                    [plannedSpineTrims addObject:@[@([entry[@"end"] doubleValue]), @(trimAmount)]];
+                }
                 [plan addObject:[NSMutableDictionary dictionaryWithDictionary:@{
                     @"handle": handle,
                     @"name": name,

@@ -42,6 +42,46 @@ and the full live tool sweep passes on the new release.
   checked live on 13.
 - `add_clip_to_timeline`'s pasteboard fallback uses 13's `writeAnchoredObjects:userInfo:options:`.
 
+### Fixed (found while testing on 13; most were older)
+- **A crash after generating title captions.** Replacing the previous captions removed their
+  storyline by editing Final Cut Pro's model directly, which left titles its renderer still
+  pointed at (SIGSEGV in `FFSourceVideoEffect _invalidateCachedMD5:`). Captions, structure
+  blocks and structure sections now delete through Final Cut Pro's own delete, and replacing
+  captions is one undo step ("Insert Captions").
+- **Native captions landed late, or stretched the project with a gap.** They were pasted at
+  wherever the playhead was; they now go to the project's first frame and the playhead comes
+  back. Title captions and structure blocks too. Captions never reach past the project's end.
+- **Captions reused words from deleted clips.** Saved or held caption words that no longer fit
+  the project (a clip deleted since, or past its end) are dropped and the timeline transcribed
+  again; a forced re-transcribe asked for while one runs is no longer lost.
+- **`remove_captions` left an empty "SpliceKit Storyline"** of gaps behind; the storyline goes too.
+- **`trim_clips_to_beats` / `sync_clips_to_song_beats`**: every clip after the first trimmed one
+  ended off the beat (each trim ripples the clips after it). Clips are planned where they will be.
+- **`assemble_random_clips_to_song_beats` / `build_song_cut` built empty projects** while
+  reporting success: segments now go in through `add_clip_to_timeline`'s path and count only
+  when the timeline grows; the song is connected (and cut to length) when it is a clip in
+  another project; new projects go in the open project's event, not SpliceKit's scratch event.
+- **Name lookups picked an empty twin.** Final Cut Pro lists each project twice (the project
+  and its event entry); lookups by name now take the real project, so `clip_source_project_name`
+  finds its clips and switching back after captions loads the right project.
+- **Scratch projects left in the library.** Every caption and structure-block run left its
+  scratch project behind after a restart: it was moved to the library trash, which on Final
+  Cut Pro 13 did not survive quitting. It is now removed from its event the way
+  `remove_browser_clip` removes a project (checked across a restart). Structure blocks and
+  native captions delete the scratch project they made, not one found by name later, and
+  `cleanup_temp_projects` clears old ones, loaded or not.
+- **`get_timeline_clips`** no longer lists an audio clip a second time (its media part, with
+  the untrimmed length), and its duration is current straight after an edit.
+- **`paste_fcpxml` with no `xml` imported whatever FCPXML was on the clipboard** (one a previous
+  SpliceKit step left there put an unexpected project in the library). `xml` is required now;
+  the bridge's `fcpxml.pasteImport` takes `fromClipboard: true` to use the clipboard on purpose.
+- **`deploy_and_restart`** relaunches Final Cut Pro in the background (`open -g`) instead of
+  bringing it to the front, and its last-resort kill only matches the patched copy.
+- **`mixer_open_bus_effect(close=True)`** closes the effect editor windows it opens; the live
+  sweep now opens and closes one instead of skipping the tool.
+- New live check: `tests/live/live_captions_check.py` (formats, placement, project length,
+  playhead, undo, removal, stale words).
+
 ### Added
 - **`make install` checks your Final Cut Pro version.** `FCP_TESTED_VERSION` names the
   release this checkout was last checked against (now 13.0, build 460023). When the App Store copy

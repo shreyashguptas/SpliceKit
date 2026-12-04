@@ -130,6 +130,13 @@ extern NSNotificationName const SpliceKitCaptionDidGenerateNotification;
 
 // Transcription (delegates to SpliceKitTranscriptPanel)
 - (void)transcribeTimeline;
+// Set when a fresh transcription is asked for while one runs (the timeline may have
+// changed since it started): when that one finishes, the panel transcribes again
+// instead of offering its words.
+@property (nonatomic) BOOL retranscribeWhenDone;
+// Why these words no longer fit the open project (a word from media no clip uses any
+// more, or one past the project's end), or nil when they do.
+- (NSString *)staleReasonForWordsInOpenProject:(NSArray<SpliceKitTranscriptWord *> *)words;
 - (void)setWordsManually:(NSArray<NSDictionary *> *)wordDicts;
 
 // Generation. captions.generate runs generateCaptions off the main thread; it clears the
