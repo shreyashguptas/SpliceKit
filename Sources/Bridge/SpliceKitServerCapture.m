@@ -230,6 +230,154 @@ static BOOL SpliceKit_imageIsFlat(CGImageRef image, unsigned char outRGB[3]) {
     return flat;
 }
 
+BOOL SpliceKit_captureImageIsFlat(CGImageRef image, unsigned char outRGB[3]) {
+    return SpliceKit_imageIsFlat(image, outRGB);
+}
+
+BOOL SpliceKit_captureWindowIsOffSpace(NSWindow *window) {
+    return window && [window isVisible] && ![window isOnActiveSpace];
+}
+
+// A screenshot taken while FCP's window is on another desktop Space: what macOS last
+// composited there, not necessarily what FCP shows now (found on FCP 13: the Viewer kept
+// the frame from before a seek, and a title just added did not appear).
+static void SpliceKit_captureAnnotateSpace(NSMutableDictionary *r, NSWindow *window, NSString *what) {
+    if (!SpliceKit_captureWindowIsOffSpace(window)) return;
+    r[@"offSpace"] = @YES;
+    r[@"spaceWarning"] = [NSString stringWithFormat:
+        @"Final Cut Pro's window is on another desktop Space, where it does not redraw: this %@ "
+        @"screenshot can show an older picture. capture_clip_frame renders a frame without the "
+        @"window, or move to Final Cut Pro's Space and capture again", what];
+}
+
+#pragma mark - Render a sequence frame without the Viewer
+
+// FCP's own call (-[FFAnchoredSequence makeUIPreviewImage:fromRange:withCompletion:] on
+// 13.0) builds the request with exactly these arguments apart from the time range; other
+// image qualities crashed Final Cut Pro's renderer (Helium) in testing, so they stay
+// FCP's. Requests are issued one at a time.
+typedef id (*SpliceKitThumbnailRequestInit)(id, SEL, id, CMTimeRange, CGSize, int, BOOL, int,
+                                            CMTimeRange, BOOL, BOOL, BOOL, long long, int, int, id);
+
+CGImageRef SpliceKit_renderSequenceFrame(id sequence, CMTime time, CMTime frameDuration,
+                                         double timeout, NSString **outError) {
+    // One request in FCP at a time, until FCP has answered it (not until a caller stopped
+    // waiting: an abandoned request is still rendering). Released exactly once per
+    // request, by whichever side finishes last (see `release` below).
+    static dispatch_semaphore_t oneAtATime;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ oneAtATime = dispatch_semaphore_create(1); });
+
+    Class requestClass = objc_getClass("FFThumbnailRequest");
+    SEL initSel = NSSelectorFromString(@"initWithSkimmable:imageTimeRange:imageSize:imageQuality:requestAudio:"
+                                       @"requestTimeType:constrainedTimeRange:highPriority:useImageCache:"
+                                       @"waitForEffectsToLoad:effectCount:audioOptions:videoOptions:"
+                                       @"taskThatInitiatedRequest:");
+    SEL requestSel = NSSelectorFromString(@"requestImageWithOptions:completionBlock:");
+    SEL imageSel = NSSelectorFromString(@"newCGImageRef");
+    if (!requestClass || ![requestClass instancesRespondToSelector:initSel]
+        || ![requestClass instancesRespondToSelector:requestSel]) {
+        if (outError) *outError = @"this Final Cut Pro has no FFThumbnailRequest renderer";
+        return NULL;
+    }
+    if (!sequence || CMTIME_IS_INVALID(time)) {
+        if (outError) *outError = @"no sequence or time to render";
+        return NULL;
+    }
+    if ([NSThread isMainThread]) {
+        if (outError) *outError = @"SpliceKit_renderSequenceFrame must not be called on the main thread";
+        return NULL;
+    }
+    if (!(frameDuration.timescale > 0 && frameDuration.value > 0)) frameDuration = CMTimeMake(100, 3000);
+    // One deadline for the whole call: waiting for the previous render and for this one.
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.5, timeout) * NSEC_PER_SEC));
+    if (dispatch_semaphore_wait(oneAtATime, deadline) != 0) {
+        if (outError) *outError = @"an earlier frame render has not finished";
+        return NULL;
+    }
+
+    // Shared by this caller, the main-thread block that issues the request and FCP's
+    // completion block, any of which can come last. `abandoned`: the caller stopped
+    // waiting. `released`: oneAtATime was signalled for this request.
+    NSMutableDictionary *box = [NSMutableDictionary dictionary];
+    void (^release)(void) = ^{
+        @synchronized (box) {
+            if ([box[@"released"] boolValue]) return;
+            box[@"released"] = @YES;
+        }
+        dispatch_semaphore_signal(oneAtATime);
+    };
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSString *issueError = nil;
+    BOOL ran = SpliceKit_executeOnMainThreadWithTimeout(^{
+        @synchronized (box) {
+            if ([box[@"abandoned"] boolValue]) { release(); return; }   // too late: never issued
+            box[@"issued"] = @YES;
+        }
+        @try {
+            CMTimeRange range = CMTimeRangeMake(time, frameDuration);
+            id request = ((SpliceKitThumbnailRequestInit)objc_msgSend)(
+                [requestClass alloc], initSel, sequence, range, CGSizeZero, 5, NO, 1, range,
+                YES, YES, NO, -4, 0, 0, nil);
+            if (!request) { issueError = @"the renderer refused the request"; return; }
+            @synchronized (box) { box[@"request"] = request; }   // kept alive until it answers
+            ((void (*)(id, SEL, int, id))objc_msgSend)(request, requestSel, 1, ^(id thumbnail) {
+                CGImageRef image = NULL;
+                @try {
+                    if (thumbnail && [thumbnail respondsToSelector:imageSel]) {
+                        image = ((CGImageRef (*)(id, SEL))objc_msgSend)(thumbnail, imageSel);
+                    }
+                } @catch (NSException *e) { image = NULL; }
+                BOOL abandoned;
+                @synchronized (box) {
+                    if ([box[@"answered"] boolValue]) {   // a second answer: keep the first
+                        if (image) CGImageRelease(image);
+                        return;
+                    }
+                    box[@"answered"] = @YES;
+                    abandoned = [box[@"abandoned"] boolValue];
+                    if (abandoned) {
+                        if (image) CGImageRelease(image);
+                    } else if (image) {
+                        box[@"image"] = (__bridge_transfer id)image;
+                    }
+                    [box removeObjectForKey:@"request"];
+                }
+                if (abandoned) release();
+                dispatch_semaphore_signal(done);
+            });
+        } @catch (NSException *e) {
+            issueError = [NSString stringWithFormat:@"the renderer raised %@", e.reason ?: e.name];
+        }
+    }, MAX(0.5, (double)(int64_t)(deadline - dispatch_time(DISPATCH_TIME_NOW, 0)) / NSEC_PER_SEC), NO);
+
+    CGImageRef result = NULL;
+    BOOL answered = NO;
+    if (ran && !issueError) {
+        answered = dispatch_semaphore_wait(done, deadline) == 0;
+    }
+    BOOL releaseNow = NO;
+    @synchronized (box) {
+        id image = box[@"image"];
+        if (answered && image) result = (CGImageRef)CFRetain((__bridge CFTypeRef)image);
+        [box removeObjectForKey:@"image"];
+        if (!ran && ![box[@"issued"] boolValue]) {
+            box[@"abandoned"] = @YES;        // the main thread never got to it; its block releases
+        } else if (issueError || [box[@"answered"] boolValue]) {
+            releaseNow = YES;                // nothing is still rendering
+        } else {
+            box[@"abandoned"] = @YES;        // still rendering: FCP's answer releases
+        }
+        if (!result && !issueError) {
+            issueError = answered ? @"the renderer answered without an image"
+                                  : [NSString stringWithFormat:@"the renderer did not answer in %.1f s", timeout];
+        }
+    }
+    if (releaseNow) release();
+    if (!result && outError) *outError = issueError;
+    return result;
+}
+
 // `flat`, and for a flat image `flatColor` + `warning`, on a capture answer. The status
 // stays "ok": a flat frame can be real (a black frame, an empty Viewer); the reader is told.
 static void SpliceKit_captureAnnotateFlat(NSMutableDictionary *r, BOOL flat, const unsigned char rgb[3]) {
@@ -341,6 +489,7 @@ NSDictionary *SpliceKit_handleCaptureViewer(NSDictionary *params) {
                 @"capture": captureDebug,
             } mutableCopy];
             SpliceKit_captureAnnotateFlat(r, flat, flatRGB);
+            SpliceKit_captureAnnotateSpace(r, mainWindow, @"Viewer");
             result = r;
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
@@ -471,6 +620,7 @@ NSDictionary *SpliceKit_handleCaptureTimeline(NSDictionary *params) {
                 @"cropped": @(cropped),
             } mutableCopy];
             SpliceKit_captureAnnotateFlat(r, flat, flatRGB);
+            SpliceKit_captureAnnotateSpace(r, mainWindow, @"timeline");
             result = r;
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
@@ -624,6 +774,7 @@ NSDictionary *SpliceKit_handleCaptureInspector(NSDictionary *params) {
             } mutableCopy];
             if (matchedClassName) r[@"matchedClass"] = matchedClassName;
             SpliceKit_captureAnnotateFlat(r, flat, flatRGB);
+            SpliceKit_captureAnnotateSpace(r, mainWindow, @"inspector");
             result = r;
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};

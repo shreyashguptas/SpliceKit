@@ -381,6 +381,19 @@ NSDictionary *SpliceKit_handleSelectClipAtPlayheadLane(NSDictionary *params);
 NSDictionary *SpliceKit_handleCaptureViewer(NSDictionary *params);
 NSDictionary *SpliceKit_handleCaptureTimeline(NSDictionary *params);
 NSDictionary *SpliceKit_handleCaptureInspector(NSDictionary *params);
+// One frame of `sequence` at `time` (its own time, as clip ranges are), composited by
+// Final Cut Pro's own renderer: the FFThumbnailRequest path behind project thumbnails,
+// effects, titles and generators included, at most 960 pixels wide. It does not use the
+// Viewer, so the playhead does not move and it works while FCP's window is hidden or on
+// another desktop Space, where the Viewer stops redrawing. Call it off the main thread.
+// NULL (with *outError) when the renderer is missing or did not answer in `timeout`.
+CGImageRef SpliceKit_renderSequenceFrame(id sequence, CMTime time, CMTime frameDuration,
+                                         double timeout, NSString **outError) CF_RETURNS_RETAINED;
+// SpliceKit_imageIsFlat for other files: YES when the image is one colour (outRGB set).
+BOOL SpliceKit_captureImageIsFlat(CGImageRef image, unsigned char outRGB[3]);
+// YES when `window` is on a desktop Space the user is not looking at. The Viewer does not
+// redraw there, so a screenshot of it shows an older picture.
+BOOL SpliceKit_captureWindowIsOffSpace(NSWindow *window);
 
 #pragma mark - Defined in SpliceKitServerDialogs.m
 

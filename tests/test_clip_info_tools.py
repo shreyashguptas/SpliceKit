@@ -18,7 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mcp_tool_annotations import load_server_module, set_package_global  # noqa: E402
 from support.fake_bridge import FakeBridgeMixin  # noqa: E402
-from support.payloads import capture_clip_frame_response, clip_info_response, TINY_PNG, TINY_PNG_B64  # noqa: E402
+from support.payloads import (capture_clip_frame_response, clip_info_response, rendered_clip_frame_response,  # noqa: E402
+                              TINY_PNG, TINY_PNG_B64)
 
 
 class _StubImage:
@@ -195,9 +196,9 @@ class ClipInfoToolTests(FakeBridgeMixin, unittest.TestCase):
             calls,
             [
                 ("timeline.captureClipFrame", {"handle": "obj_1", "frameMaxWidth": 960,
-                                               "renderTimeout": 5.0, "timeout": 30}),
+                                               "renderTimeout": 5.0, "source": "render", "timeout": 30}),
                 ("timeline.captureClipFrame", {"handle": "obj_1", "frameMaxWidth": 480, "frameTime": 4.0,
-                                               "renderTimeout": 5.0, "timeout": 30}),
+                                               "renderTimeout": 5.0, "source": "render", "timeout": 30}),
             ],
         )
         self.assertIsInstance(out_default, list)
@@ -210,6 +211,50 @@ class ClipInfoToolTests(FakeBridgeMixin, unittest.TestCase):
         self.assertEqual(image.data, TINY_PNG)
         self.assertEqual(image.format, "jpeg")
         self.assertIn("at 4.000s", out_custom[0])
+
+    def test_capture_clip_frame_rendered_frame_says_the_playhead_did_not_move(self):
+        calls = self._install_bridge(lambda m, p: rendered_clip_frame_response(p))
+        text, image = self.module.capture_clip_frame("obj_1", frame_time=4.0)
+        self.assertEqual(calls[0][1]["source"], "render")
+        self.assertIn("Rendered frame captured for 'Interview A' (obj_1) at 4.000s", text)
+        self.assertIn("drawn by Final Cut Pro's renderer at 4.000s; the playhead did not move", text)
+        self.assertIn("frame: 960x540 JPEG (effects included)", text)
+        self.assertNotIn("playhead: ", text)
+        self.assertNotIn("WARNING", text)
+        self.assertEqual(image.data, TINY_PNG)
+
+    def test_capture_clip_frame_viewer_source_and_bad_source(self):
+        calls = self._install_bridge(lambda m, p: capture_clip_frame_response(p, source="viewer"))
+        text = self.module.capture_clip_frame("obj_1", source="Viewer")[0]
+        self.assertEqual(calls[0][1]["source"], "viewer")
+        self.assertIn("Viewer frame captured", text)
+        out = self.module.capture_clip_frame("obj_1", source="screen")
+        self.assertEqual(out, 'Error: source must be "render" or "viewer", not "screen"')
+        self.assertEqual(len(calls), 1)
+
+    def test_capture_clip_frame_reports_render_fallback_and_off_space(self):
+        warning = ("Final Cut Pro's window is on another desktop Space, where it does not redraw: this Viewer "
+                   "screenshot can show an older picture.")
+        self._install_bridge(lambda m, p: capture_clip_frame_response(
+            p, source="viewer", renderFailed="the renderer did not answer in 5.0 s",
+            offSpace=True, spaceWarning=warning))
+        text = self.module.capture_clip_frame("obj_1")[0]
+        self.assertIn("NOTE: the renderer gave no frame (the renderer did not answer in 5.0 s); "
+                      "this is a screenshot of the Viewer", text)
+        self.assertIn("WARNING: " + warning, text)
+
+    def test_capture_tools_warn_when_fcp_is_on_another_space(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            png_path = os.path.join(tmp, "viewer.png")
+            with open(png_path, "wb") as f:
+                f.write(TINY_PNG)
+            warning = "Final Cut Pro's window is on another desktop Space, where it does not redraw"
+            self._install_bridge(lambda m, p: {"status": "ok", "path": p["path"], "width": 1, "height": 1,
+                                               "bytes": len(TINY_PNG), "cropped": True, "flat": False,
+                                               "offSpace": True, "spaceWarning": warning})
+            for tool in ("capture_viewer", "capture_timeline", "capture_inspector"):
+                out = getattr(self.module, tool)(path=png_path, return_image=False)
+                self.assertIn("WARNING: " + warning, out, tool)
 
     def test_capture_tools_warn_on_a_flat_image(self):
         # When the bridge reports flat content (e.g. blank Viewer or gap), MCP tools surface the warning.

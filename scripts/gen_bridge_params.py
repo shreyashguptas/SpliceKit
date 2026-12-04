@@ -129,7 +129,8 @@ DESCRIBED: dict[str, dict[str, str]] = {
         "frameMaxWidth": "int: 64-1920 (default 960)",
         "path": "string: where to write the PNG",
         "restorePlayhead": "bool (default true)",
-        "renderTimeout": "number: seconds to wait for the Viewer to show the new frame (default 5, max 15)",
+        "renderTimeout": "number: seconds to wait for the frame (default 5, max 15)",
+        "source": "string: render (default: Final Cut Pro's renderer, no playhead move) or viewer (a screenshot of the Viewer after a seek)",
     },
 }
 

@@ -146,6 +146,7 @@ called FFShareDestination
 called FFSharePanel
 other FFSnapGridOSC
 called FFSourceVideoFig
+called FFThumbnailRequest
 other FFTimelineIndexDidReloadArrangedItemsNotification
 called FFTimelinePlaybackRoles
 called FFTranscriptionCoordinator
@@ -337,6 +338,7 @@ other Video
 other VideoDecoderLogLevelInNLE
 other VideoResolution
 other View
+other Viewer
 other Vimeo
 other Volume
 other Width
@@ -361,7 +363,7 @@ called _channelsChanged
 called _containerForEditOperation
 called _contentBrowserModule
 called _deepLoadedSequences
-other _deleteAnchoredObjects:rootItem:preserveTime:preserveAnchors:playhead:error:
+called _deleteAnchoredObjects:rootItem:preserveTime:preserveAnchors:playhead:error:
 called _deleteCore:replaceWithGap:removeOperation:
 called _dragOrAcceptDrop:fromPoint:toPoint:initialPoint:modifierFlags:
 called _draggingSessionEndedWithSuccess:
@@ -412,6 +414,7 @@ called _timelineAndIndexSplitView
 called _updateCollectionLanes
 called _updateMixdownRoleGroup
 called _validateEffectsDrop:onItem:atIndex:
+other abandoned
 called absoluteString
 called accountStatusWithCompletionHandler:
 called action
@@ -740,6 +743,7 @@ called clippedRange
 called clips
 called close
 other closeLibrary:
+other closed
 other code
 called codecIsConflictingExtension
 called codecIsDisabledExtension
@@ -1322,6 +1326,7 @@ called minimumDuration
 other missing
 other mixed
 other mode
+other modifyRecordsCompletionBlock
 other modifySolo:
 other moduleDidHide
 other moduleDidUnhide
@@ -1343,6 +1348,7 @@ other natural
 called naturalDuration
 other nearest
 other network
+called newCGImageRef
 called newClipFromURL:manageFileType:
 other newEvent
 other newEvent:
@@ -1422,7 +1428,7 @@ other operationTrimEdit:endEdits:edgeType:byDelta:trimCommand:trimFlags:temporal
 other optimized
 called optimizedReload
 other option
-other options
+called options
 called optionsForDuration:
 other order
 called orderOut:
@@ -1468,6 +1474,7 @@ other patterns
 called paused
 other percent
 other percentage
+called performBlock:
 called performDragOperation:
 called performEditAction:fromPasteboardWithName:fromAnimation:
 called performFeedbackPattern:performanceTime:
@@ -1597,8 +1604,6 @@ called removeAllKeyframes:
 other removeAllKeywords
 other removeAllKeywordsFromSelection:
 called removeAllPlaceholders
-called removeAnchoredItemsObject:
-called removeAnchoredObject:
 other removeAttributes
 other removeAttributes:
 called removeEffectAtIndex:
@@ -1613,8 +1618,10 @@ called removeOwnedClipsObject:
 other removed
 other removedKeys
 other rename
+other render
 other renderAll
 other renderAll:
+other renderFailed
 other renderSelection:
 called renderSize
 called renditionForDuration:withOptions:
@@ -1627,7 +1634,9 @@ other replaceWithSelectedMediaWhole:
 called reportedZoomFactor
 other representation
 called representedToolObject
+other request
 called requestAuthorization:
+called requestImageWithOptions:completionBlock:
 other requested
 other resetPucksOnCurrentBoard:
 other resolveLaneConflicts
@@ -1797,6 +1806,7 @@ called setContext:
 called setCurveBoolValue:atTime:options:
 called setCurveDoubleValue:atTime:options:
 called setCurveIntValue:atTime:options:
+called setDatabase:
 called setDelegate:
 called setDestinationURL:
 called setDisableFilmstripLayerUpdates:
@@ -1807,6 +1817,7 @@ called setIdentifier:
 called setInPoint:outPoint:
 called setIncrementalImport:
 called setIntValue:
+called setIsFinished:
 called setIsSpine:
 other setLabel:
 called setLibrary:

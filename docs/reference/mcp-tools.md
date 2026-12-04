@@ -205,14 +205,16 @@ direct_timeline_action(selector="someTimelineModuleSelector:")   # sent to FFAnc
 ```
 get_timeline_clips()                      # find the clip's handle
 get_clip_info("obj_12")                   # Info inspector fields + (SpliceKit) placement, effects, title text, markers, transcript words, a frame image
-capture_clip_frame("obj_12")              # the clip as rendered in the Viewer (effects included); moves the playhead and restores it
-                                          # waits (render_timeout, 5 s) until the Viewer shows the new frame; stale:true if it never did
+capture_clip_frame("obj_12")              # one frame drawn by FCP's renderer (effects, titles, B-roll over it); no playhead move,
+                                          # works with FCP in the background or on another desktop Space; at most 960 px wide
+capture_clip_frame("obj_12", source="viewer")  # a screenshot of the Viewer instead: moves the playhead and restores it,
+                                          # waits (render_timeout, 5 s) for the new frame; stale:true if it never came
 ```
 `get_clip_info` never moves the playhead: its frame is decoded from the source media file (no effects), and the
 tool returns it as MCP image content. Titles, generators and gap clips have no source media file and say so; a
 compound clip (FCP: reference clip, its `isReferenceClip` flag, verified on 12.3; a multicam or synchronized clip
 answers the same flag) has no single one, so `get_clip_info` reports no source file and no frame for it
-(`capture_clip_frame` shows it as the Viewer shows it) and `get_timeline_clips` marks it [reference clip].
+(`capture_clip_frame` renders it as the project shows it) and `get_timeline_clips` marks it [reference clip].
 `kind`, handles and `timings` are SpliceKit bookkeeping, not FCP terms.
 
 ### Hear the audio of the clips
@@ -897,12 +899,16 @@ needed. The resulting PNGs can be read by Claude to visually verify edits. Flat 
 trims uniform Viewer chrome / letterbox bars and tests the inner content; a one-colour
 content region is reported with `flat: true` and a WARNING line (it can also be a genuinely
 black frame or gap). Captures render in-process from FCP's views; a locked screen does not blank them.
+They are screenshots of FCP's window: while that window is on another desktop Space, FCP does not
+redraw it, so a capture can show an older picture; the answer then says `offSpace: true` with a
+WARNING line. To check what a frame of the edit looks like, `capture_clip_frame()` is the reliable
+tool: Final Cut Pro's own renderer draws it, wherever the window is.
 
 **When to use:**
-- After applying effects, color corrections, titles, or captions → `capture_viewer()`
+- After applying effects, color corrections, titles, or captions → `capture_clip_frame(handle)`
 - After blade cuts, rearranging clips, adding markers, or any timeline edit → `capture_timeline()`
 - When debugging layout issues (clip positions, gaps, transitions) → `capture_timeline()`
-- When verifying text rendering (font, size, position) → `capture_viewer()`
+- When verifying text rendering (font, size, position) → `capture_clip_frame(handle, frame_time)`
 
 ```
 capture_viewer()                     # screenshot viewer to /tmp/splicekit_viewer.png
@@ -913,7 +919,7 @@ capture_timeline(path="/tmp/tl.png") # screenshot to custom path
 `capture_viewer`, `capture_timeline` and `capture_inspector` also return the image inline as MCP image
 content (`return_image=False` to skip), so any MCP client can look at it without reading the PNG.
 For one clip, `get_clip_info()` returns a frame of its source media file and `capture_clip_frame()` the
-clip as rendered in the Viewer, both inline.
+frame as Final Cut Pro renders the edit, both inline.
 
 ### Dialog Automation
 **Note:** The "video properties of this clip are not recognized" dialog is now

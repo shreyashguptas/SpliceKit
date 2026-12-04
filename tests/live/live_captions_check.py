@@ -111,9 +111,32 @@ def main():
         {"text": "zeta.", "startTime": 8.5, "duration": 0.4},
         {"text": "Late.", "startTime": end + 20.0, "duration": 0.4},
     ]
-    call("captions.open")
+    # Words given by hand while a transcription runs are the newer request: when that
+    # transcription lands it must not replace them (it did, mid-check, after a restart
+    # left the saved words stale and captions.open started transcribing).
+    log = Path.home() / "Library/Logs/SpliceKit/splicekit.log"
+    log_size = log.stat().st_size if log.exists() else 0
+    opened = call("captions.open", {"forceRetranscribe": True})
     r = call("captions.setWords", {"words": words})
     check("caption words set", "error" not in r, str(r))
+    if opened.get("transcriptionStarted") and log.exists():
+        dropped = False
+        for _ in range(180):
+            with open(log, "rb") as f:
+                f.seek(log_size)
+                tail = f.read().decode("utf-8", "replace")
+            if "Dropping a transcription" in tail or "transcription replaced by words given by hand failed" in tail:
+                dropped = True
+                break
+            time.sleep(1)
+        check("a transcription that lands after words set by hand is dropped", dropped, "no log line in 180 s")
+        st = call("captions.getState")
+        first = ((st.get("segments") or [{}])[0].get("text") or "")
+        check("the words set by hand are still there",
+              st.get("wordCount") == len(words) and first.startswith("Alpha"),
+              f"{st.get('wordCount')} words, first segment {first!r}")
+    else:
+        print("  (no transcription started: the superseded-transcription case was not exercised)")
     call("captions.setGrouping", {"mode": "sentence"})
 
     print("\nNative captions, playhead parked at 5 s:")

@@ -31,7 +31,9 @@ and the full live tool sweep passes on the new release.
   `apply_effect`, `add_title`, `insert_title` and `apply_transition` refuse one with an
   explanation instead of adding a broken effect. The patched copy cannot download them (the
   download signs in with the App Store account, which a re-signed app cannot load), but it
-  uses what Final Cut Pro's own copy downloads to ~/Movies/Motion Templates.
+  uses what Final Cut Pro's own copy downloads to ~/Movies/Motion Templates: downloaded
+  MotionVFX titles, generators and transitions list as ready, add, and render (checked with
+  the In Motion pack, its mOSC plug-in included).
 - **Disconnect/Reconnect Clip.** `timeline_edit_action("toggleClipConnections")` sends 13's
   new command, and `get_timeline_clips` lists a disconnected clip (Parent `free`); it used to
   vanish from the list.
@@ -43,6 +45,18 @@ and the full live tool sweep passes on the new release.
 - `add_clip_to_timeline`'s pasteboard fallback uses 13's `writeAnchoredObjects:userInfo:options:`.
 
 ### Fixed (found while testing on 13; most were older)
+- **Caption words set by hand were overwritten by a transcription.** `set_caption_words`
+  while the panel was still transcribing (`open_captions` starts one when its saved words no
+  longer fit the project) lost the words when that transcription landed. Its result is now
+  dropped: the words given by hand are the newer request.
+- **`capture_clip_frame` showed an old frame while Final Cut Pro was on another desktop
+  Space.** There FCP does not redraw its window, so the Viewer screenshot kept the frame from
+  before the seek (a title just added did not appear) and the answer still said the Viewer had
+  changed. It now has Final Cut Pro's own renderer (the one behind project thumbnails) draw the
+  frame: effects, titles and B-roll over the clip included, frame-accurate, no playhead move,
+  wherever the window is; `source="viewer"` keeps the Viewer screenshot, which is also the
+  fallback. `capture_viewer`, `capture_timeline` and `capture_inspector` say `offSpace` with a
+  warning when the window is on another Space.
 - **A crash after generating title captions.** Replacing the previous captions removed their
   storyline by editing Final Cut Pro's model directly, which left titles its renderer still
   pointed at (SIGSEGV in `FFSourceVideoEffect _invalidateCachedMD5:`). Captions, structure
@@ -80,7 +94,8 @@ and the full live tool sweep passes on the new release.
 - **`mixer_open_bus_effect(close=True)`** closes the effect editor windows it opens; the live
   sweep now opens and closes one instead of skipping the tool.
 - New live check: `tests/live/live_captions_check.py` (formats, placement, project length,
-  playhead, undo, removal, stale words).
+  playhead, undo, removal, stale words) and `tests/live/live_capture_check.py` (rendered
+  frames: titles, cuts, playhead, Viewer fallback, a downloaded MotionVFX title).
 
 ### Added
 - **`make install` checks your Final Cut Pro version.** `FCP_TESTED_VERSION` names the

@@ -40,10 +40,12 @@ FIND THE BEATS of the music: get_beat_grid() (or a handle, or start_seconds/end_
   timeline seconds plus the tempo, read fresh on every call. Cut B-roll on downbeats and change
   pace at section starts. A song not analysed yet is listed with the two calls that run FCP's beat
   detection. Read-only.
-SEE it: capture_timeline, capture_viewer, capture_inspector, capture_clip_frame(handle) (the clip
-  as rendered in the Viewer, effects included; moves the playhead and restores it, waits until the
-  Viewer shows the new frame and says stale:true when it never did). Captures are in-process from
-  FCP's views; a one-colour content region comes back with flat:true and a WARNING.
+SEE it: capture_clip_frame(handle, frame_time) to see the edit: one frame drawn by FCP's own
+  renderer, effects, titles and B-roll over the clip included; no playhead move, and it works while
+  FCP is in the background or on another desktop Space. capture_timeline, capture_viewer,
+  capture_inspector are screenshots of FCP's window; on another desktop Space FCP does not redraw,
+  so they can be old (offSpace:true and a WARNING). A one-colour image comes back with flat:true
+  and a WARNING.
 SOURCE CLIPS (browser -> timeline): browser_list_clips() then
   add_clip_to_timeline(handle, edit="insert"|"connect"|"append", start_seconds, end_seconds,
   at_seconds, backtimed, dry_run): a range of a source clip (seconds from its first frame)
@@ -166,8 +168,8 @@ Re-run get_timeline_clips() if a handle comes back unresolved.
 - Titles, generators and gap clips have no source media file; get_clip_info says so. A compound
   clip (FCP: reference clip, its isReferenceClip flag; a multicam or synchronized clip answers by
   the same flag; get_timeline_clips marks it [reference clip]) has no single one: get_clip_info
-  reports no source file and no frame for it, get_audio_levels skips it; capture_clip_frame shows
-  it as the Viewer shows it.
+  reports no source file and no frame for it, get_audio_levels skips it; capture_clip_frame renders
+  it as the project shows it.
 - A harsh audio cut: get_audio_levels(handle) reports the clip's last edge window (100 ms by
   default) and the jump into the next primary-storyline clip, because that neighbour is analysed
   too (or pass handles=[outgoing, incoming] / a range spanning the cut); fix with trim_clip (move
