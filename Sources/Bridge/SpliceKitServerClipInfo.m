@@ -1096,6 +1096,19 @@ NSDictionary *SpliceKit_handleTimelineCaptureClipFrame(NSDictionary *params) {
     NSString *path = ([params[@"path"] isKindOfClass:[NSString class]] && [params[@"path"] length] > 0)
         ? params[@"path"] : [NSString stringWithFormat:@"/tmp/splicekit_clip_%@.png", handle];
     BOOL restorePlayhead = SpliceKit_clipInfoBoolParam(params, @"restorePlayhead", YES);
+    // "render" (default): Final Cut Pro's own renderer draws the frame; no playhead move,
+    // and it works while FCP's window is hidden or on another desktop Space, where the
+    // Viewer stops redrawing and a screenshot of it showed an old frame. "viewer": the
+    // screenshot of the Viewer after a seek, as before. A failed render falls back to it.
+    NSString *sourceParam = [params[@"source"] isKindOfClass:[NSString class]]
+        ? [params[@"source"] lowercaseString] : @"render";
+    if (![sourceParam isEqualToString:@"render"] && ![sourceParam isEqualToString:@"viewer"]) {
+        return @{@"error": [NSString stringWithFormat:@"source must be \"render\" or \"viewer\", not \"%@\"", params[@"source"]]};
+    }
+    __block BOOL wantRender = [sourceParam isEqualToString:@"render"];
+    __block id renderSequence = nil;
+    __block CMTime renderTime = kCMTimeInvalid;
+    __block CMTime renderFrameDuration = kCMTimeInvalid;
 
     __block NSDictionary *result = nil;
     __block NSMutableDictionary *out = nil;
@@ -1104,7 +1117,7 @@ NSDictionary *SpliceKit_handleTimelineCaptureClipFrame(NSDictionary *params) {
     // With the fixed 20 s wait, a 25 s renderTimeout always came back as a timeout.
     double renderTimeoutParam = [params[@"renderTimeout"] isKindOfClass:[NSNumber class]]
         ? MAX(0.35, MIN(15.0, [params[@"renderTimeout"] doubleValue])) : 5.0;
-    SpliceKit_executeOnMainThreadWithTimeout(^{
+    dispatch_block_t work = ^{
         // Tracked outside the @try so an exception after the seek still puts the
         // playhead back and the error reply says where it was.
         BOOL movedPlayhead = NO;
@@ -1163,6 +1176,22 @@ NSDictionary *SpliceKit_handleTimelineCaptureClipFrame(NSDictionary *params) {
             if (clamped) local[@"frameTimeClamped"] = @YES;
             local[@"path"] = path;
             local[@"restorePlayhead"] = @(restorePlayhead);
+
+            if (wantRender) {
+                // The frame that contains timelineTime, as a seek would land on it.
+                double fdSeconds = MAX(1e-6, SpliceKit_secondsFromTime(frameDuration));
+                int64_t frames = (int64_t)floor(timelineTime / fdSeconds + 1e-6);
+                renderTime = CMTimeMultiply(frameDuration, (int32_t)MIN(frames, (int64_t)INT32_MAX));
+                renderFrameDuration = frameDuration;
+                renderSequence = sequence;
+                local[@"source"] = @"render";
+                local[@"renderedTime"] = @(SpliceKit_secondsFromTime(renderTime));
+                local[@"playheadMoved"] = @NO;
+                local[@"playheadRestored"] = @YES;   // nothing moved
+                out = local;
+                return;
+            }
+            local[@"source"] = @"viewer";
 
             NSDictionary *before = SpliceKit_handlePlaybackGetPosition(@{});
             havePlayhead = [before[@"seconds"] isKindOfClass:[NSNumber class]];
@@ -1275,10 +1304,15 @@ NSDictionary *SpliceKit_handleTimelineCaptureClipFrame(NSDictionary *params) {
                 return;
             }
             NSMutableDictionary *captureInfo = [NSMutableDictionary dictionary];
-            for (NSString *key in @[@"width", @"height", @"bytes", @"cropped", @"flat", @"flatColor", @"warning"]) {
+            for (NSString *key in @[@"width", @"height", @"bytes", @"cropped", @"flat", @"flatColor", @"warning",
+                                    @"offSpace", @"spaceWarning"]) {
                 if (capture[key]) captureInfo[key] = capture[key];
             }
             local[@"capture"] = captureInfo;
+            if ([capture[@"offSpace"] boolValue]) {
+                local[@"offSpace"] = @YES;
+                local[@"spaceWarning"] = capture[@"spaceWarning"];
+            }
             // A one-colour Viewer image is not a verified frame (QA run 4: screen locked).
             if ([capture[@"flat"] boolValue]) {
                 local[@"flat"] = @YES;
@@ -1315,9 +1349,66 @@ NSDictionary *SpliceKit_handleTimelineCaptureClipFrame(NSDictionary *params) {
             }
             out = err;
         }
-    }, renderTimeoutParam + 15.0, YES);
+    };
+    SpliceKit_executeOnMainThreadWithTimeout(work, renderTimeoutParam + 15.0, YES);
     if (result) return result;
     if (!out) return @{@"error": @"Failed to capture clip frame (main thread did not finish in time)", @"handle": handle};
+
+    if (renderSequence) {
+        NSString *renderError = nil;
+        // Its one deadline covers waiting for an earlier render too, so a fallback to the
+        // Viewer still answers within the client's wait (renderTimeout + 25 s).
+        CGImageRef rendered = SpliceKit_renderSequenceFrame(renderSequence, renderTime, renderFrameDuration,
+                                                            MIN(5.0, MAX(2.0, renderTimeoutParam + 1.0)), &renderError);
+        renderSequence = nil;
+        if (rendered) {
+            @try {
+                int width = 0, height = 0;
+                NSData *jpeg = SpliceKit_clipInfoJPEGFromCGImage(rendered, frameMaxWidth, &width, &height);
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:rendered];
+                NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                unsigned char rgb[3] = {0, 0, 0};
+                BOOL flat = SpliceKit_captureImageIsFlat(rendered, rgb);
+                NSMutableDictionary *capture = [@{
+                    @"width": @(CGImageGetWidth(rendered)), @"height": @(CGImageGetHeight(rendered)),
+                    @"flat": @(flat),
+                } mutableCopy];
+                if (!jpeg || ![png writeToFile:path atomically:YES]) {
+                    out[@"status"] = @"failed";
+                    out[@"failure"] = jpeg ? [NSString stringWithFormat:@"could not write the PNG to %@", path]
+                                           : @"JPEG encoding of the rendered frame failed";
+                    return out;
+                }
+                if (flat) {
+                    capture[@"flatColor"] = @[@(rgb[0]), @(rgb[1]), @(rgb[2])];
+                    out[@"flat"] = @YES;
+                    out[@"warning"] = [NSString stringWithFormat:
+                        @"the rendered frame is one flat colour (RGB %d,%d,%d): what the project shows there "
+                        @"is flat (a black frame, a gap) or the clip draws nothing at this time", rgb[0], rgb[1], rgb[2]];
+                }
+                out[@"capture"] = capture;
+                out[@"status"] = @"ok";
+                out[@"frame"] = @{
+                    @"format": @"jpeg", @"width": @(width), @"height": @(height),
+                    @"base64": [jpeg base64EncodedStringWithOptions:0], @"bytes": @(jpeg.length),
+                    @"source": @"render", @"maxWidth": @(frameMaxWidth),
+                };
+            } @catch (NSException *e) {
+                out[@"status"] = @"failed";
+                out[@"failure"] = [NSString stringWithFormat:@"Exception: %@", e.reason];
+            } @finally {
+                CGImageRelease(rendered);
+            }
+            return out;
+        }
+        // No frame from the renderer: take the Viewer screenshot instead, and say so.
+        wantRender = NO;
+        out = nil;
+        SpliceKit_executeOnMainThreadWithTimeout(work, renderTimeoutParam + 15.0, YES);
+        if (result) return result;
+        if (!out) return @{@"error": @"Failed to capture clip frame (main thread did not finish in time)", @"handle": handle};
+        out[@"renderFailed"] = renderError ?: @"the renderer gave no frame";
+    }
     if (![out[@"status"] isEqualToString:@"ok"]) return out;
 
     // Off the main thread: load the PNG the Viewer capture wrote, downscale, JPEG, base64.

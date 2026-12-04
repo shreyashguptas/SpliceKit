@@ -75,6 +75,23 @@ def capture_clip_frame_response(params, **overrides):
     return out
 
 
+def rendered_clip_frame_response(params, **overrides):
+    """timeline.captureClipFrame's answer for source "render": FCP's renderer drew the
+    frame, so nothing about the playhead moved."""
+    t = params.get("frameTime", 3.0)
+    out = {
+        "status": "ok", "handle": params["handle"], "name": "Interview A",
+        "class": "FFAnchoredMediaComponent", "timelineTime": t, "renderedTime": t,
+        "source": "render", "playheadMoved": False, "playheadRestored": True, "restorePlayhead": True,
+        "path": f"/tmp/splicekit_clip_{params['handle']}.png",
+        "capture": {"width": 960, "height": 540, "flat": False},
+        "frame": {"format": "jpeg", "width": 960, "height": 540, "base64": TINY_PNG_B64,
+                  "bytes": len(TINY_PNG), "source": "render", "maxWidth": 960},
+    }
+    out.update(overrides)
+    return out
+
+
 def detailed_state():
     """A getDetailedState-shaped payload: two spine clips, a music bed on lane -1,
     a title on lane 1, one chapter marker and one to-do marker."""

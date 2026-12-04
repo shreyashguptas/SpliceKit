@@ -189,7 +189,7 @@ removes the edit.
 ### Look inside a clip, hear it
 ```
 get_clip_info("obj_12")                   # Info inspector fields, effects, title text, markers, transcript words, a source frame
-capture_clip_frame("obj_12")              # the clip as rendered in the Viewer (effects included)
+capture_clip_frame("obj_12")              # the frame as FCP renders it (effects, titles over it), no playhead move
 get_audio_levels("obj_12")                # peak/RMS of its source audio + the jump at the cuts on both sides
 ```
 `get_audio_levels` measures the source media file, not FCP's meters: volume, fades and effects

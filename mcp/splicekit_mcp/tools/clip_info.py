@@ -223,51 +223,66 @@ def get_clip_info(handle: str, include_frame: bool = True, frame_time: float | N
 
 
 def _capture_flat_note(r: dict) -> str:
-    """One WARNING line when the bridge found the captured image content to be one flat colour."""
-    if not isinstance(r, dict) or not r.get("flat"):
+    """WARNING lines for a screenshot that may not show what Final Cut Pro shows now: one
+    flat colour, or FCP's window on another desktop Space (where it does not redraw)."""
+    if not isinstance(r, dict):
         return ""
-    return "\nWARNING: " + str(r.get("warning") or "the captured image is one flat colour: the window may have rendered nothing")
+    note = ""
+    if r.get("offSpace"):
+        note += "\nWARNING: " + str(r.get("spaceWarning") or "Final Cut Pro's window is on another desktop "
+                                     "Space, where it does not redraw: this screenshot can be old")
+    if r.get("flat"):
+        note += "\nWARNING: " + str(r.get("warning") or "the captured image is one flat colour: the window may have rendered nothing")
+    return note
 
 
 @splicekit_tool("capture_clip_frame", LOCAL_IDEMPOTENT)
 def capture_clip_frame(handle: str, frame_time: float | None = None, frame_max_width: int = 960,
-                       render_timeout: float = 5.0):
-    """The clip as rendered in the Viewer: effects, color correction and transforms
-    included. Moves the playhead to the frame time and restores it afterwards.
+                       render_timeout: float = 5.0, source: str = "render"):
+    """One frame of the project at a clip, as Final Cut Pro renders it: effects, color
+    correction, transforms and everything stacked over the clip (titles, generators,
+    B-roll) included.
 
-    Moves the playhead to frame_time (default the clip's midpoint), lets Final Cut Pro
-    render the frame, captures the Viewer to a PNG (a screenshot of the Viewer, not
-    FCP's File > Share > Save Current Frame export) and puts the playhead back where
-    it was (the selection is not touched). The frame is returned inline as MCP image
-    content and the PNG path is reported. The Viewer shows the playhead frame only
-    while the pointer is not skimming over the timeline. A one-colour content region is
-    reported with `flat: true` and a WARNING line; that can be a genuinely flat frame
-    (black, a gap) or nothing rendered in the Viewer area.
+    By default Final Cut Pro's own renderer draws the frame (the one behind its project
+    thumbnails), at most 960 pixels wide: the playhead does not move, nothing is selected,
+    and it works while Final Cut Pro is in the background, hidden, or on another desktop
+    Space. The frame is returned inline as MCP image content and written to a PNG. A
+    one-colour frame is reported with `flat: true` and a WARNING line (a black frame, a
+    gap, or a clip that draws nothing at that time).
+
+    source="viewer" takes a screenshot of the Viewer instead: it moves the playhead to the
+    frame, waits for the Viewer to show it and puts the playhead back. Use it to see the
+    Viewer itself (its zoom, overlays). On another desktop Space the Viewer does not redraw,
+    so that screenshot can be old: the answer says so (offSpace). If the renderer gives no
+    frame, the tool falls back to the Viewer screenshot and says why (renderFailed).
 
     Prefer get_clip_info() when the raw footage is enough: it reads the frame from the
-    source media file without moving the playhead. Use this tool to see what the clip
-    actually looks like in the Viewer after effects, color or a title over it.
+    source media file. Use this tool to see what the edit looks like.
 
     Args:
         handle: the clip's handle from get_timeline_clips() (e.g. "obj_12").
         frame_time: absolute timeline time in seconds; default the clip's midpoint;
-                    clamped into the clip.
-        frame_max_width: longest side of the returned JPEG in pixels (64-1920, default 960).
-        render_timeout: seconds to wait for the Viewer to show the new frame (default 5, max 15).
-                    SpliceKit captures the Viewer before the seek, then keeps capturing until
-                    the picture has changed and holds still. If it never changes the answer
-                    says `stale` (the Viewer still showed the old frame; 60 fps or non-16:9
-                    media with a Fill conform renders slowly), so retry with a longer wait.
+                    clamped into the clip. The frame that contains this time is drawn.
+        frame_max_width: longest side of the returned JPEG in pixels (64-1920, default 960;
+                    the renderer draws at most 960 wide, larger only with source="viewer").
+        render_timeout: seconds to wait for the frame (default 5, max 15). With
+                    source="viewer": SpliceKit captures the Viewer before the seek, then keeps
+                    capturing until the picture has changed and holds still; if it never
+                    changes the answer says `stale`, so retry with a longer wait.
+        source: "render" (default) or "viewer".
 
-    Reports playheadBefore / playheadAtCapture and whether the playhead was restored
-    (within half a frame). If it was not, seek_to_time(playheadBefore) puts it back.
-    A capture that fails still reports those playhead fields (status "failed").
+    With source="viewer" it reports playheadBefore / playheadAtCapture and whether the
+    playhead was restored (within half a frame); if it was not, seek_to_time(playheadBefore)
+    puts it back. A capture that fails still reports those fields (status "failed").
     """
     if not handle:
         return "Error: handle is required (get it from get_timeline_clips())"
     render_timeout = max(0.35, min(15.0, float(render_timeout)))
+    source = (source or "render").strip().lower()
+    if source not in ("render", "viewer"):
+        return f'Error: source must be "render" or "viewer", not "{source}"'
     params = {"handle": handle, "frameMaxWidth": int(frame_max_width),
-              "renderTimeout": render_timeout}
+              "renderTimeout": render_timeout, "source": source}
     if frame_time is not None:
         params["frameTime"] = float(frame_time)
     # The Viewer render wait can take the full render_timeout on the main thread.
@@ -278,8 +293,14 @@ def capture_clip_frame(handle: str, frame_time: float | None = None, frame_max_w
 
     status = r.get("status", "?")
     tt = r.get("timelineTime")
-    lines = [f"Viewer frame {'captured' if status == 'ok' else 'FAILED'} for '{r.get('name', '')}' "
-             f"({r.get('handle', handle)}) at {_secs3(tt)}"]
+    rendered = r.get("source") == "render"
+    lines = [f"{'Rendered' if rendered else 'Viewer'} frame {'captured' if status == 'ok' else 'FAILED'} "
+             f"for '{r.get('name', '')}' ({r.get('handle', handle)}) at {_secs3(tt)}"]
+    if rendered:
+        lines.append(f"  drawn by Final Cut Pro's renderer at {_secs3(r.get('renderedTime', tt))}; "
+                     "the playhead did not move")
+    if r.get("renderFailed"):
+        lines.append(f"  NOTE: the renderer gave no frame ({r['renderFailed']}); this is a screenshot of the Viewer")
     restored = r.get("playheadRestored")
     if isinstance(r.get("playheadBefore"), (int, float)):
         lines.append(f"  playhead: {_secs3(r.get('playheadBefore'))} -> {_secs3(r.get('playheadAtCapture'))} "
@@ -294,8 +315,11 @@ def capture_clip_frame(handle: str, frame_time: float | None = None, frame_max_w
     capture = r.get("capture") if isinstance(r.get("capture"), dict) else {}
     frame = r.get("frame") if isinstance(r.get("frame"), dict) else None
     if frame:
-        where = ("as rendered in the Viewer (effects included)" if capture.get("cropped", True)
-                 else "of the whole FCP window (the Viewer could not be isolated; effects included)")
+        if rendered:
+            where = "(effects included)"
+        else:
+            where = ("as rendered in the Viewer (effects included)" if capture.get("cropped", True)
+                     else "of the whole FCP window (the Viewer could not be isolated; effects included)")
         lines.append(f"  frame: {frame.get('width')}x{frame.get('height')} JPEG {where}")
     if r.get("renderWaitSeconds") is not None:
         if r.get("staleCheck"):
@@ -308,6 +332,9 @@ def capture_clip_frame(handle: str, frame_time: float | None = None, frame_max_w
                      "the Viewer still showed the frame from before the seek"))
     elif r.get("renderStillChanging"):
         lines.append("  NOTE: the Viewer was still changing when the wait ended; the frame may be mid-render")
+    if r.get("offSpace") or capture.get("offSpace"):
+        lines.append("  WARNING: " + str(r.get("spaceWarning") or capture.get("spaceWarning")
+                                         or "Final Cut Pro's window is on another desktop Space; this can be an old picture"))
     if capture.get("flat") or r.get("flat"):
         lines.append("  WARNING: " + str(capture.get("warning") or r.get("warning")
                                          or "the Viewer image is one flat colour: not a verified frame"))

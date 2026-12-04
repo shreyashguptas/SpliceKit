@@ -17,6 +17,13 @@
         dispatch_async(dispatch_get_main_queue(), ^{ [self transcriptionFinishedWithWords:words]; });
         return;
     }
+    if (self.discardRunningTranscription) {
+        self.discardRunningTranscription = NO;
+        SpliceKit_log(@"[Captions] Dropping a transcription of %lu words: words were given by hand while it ran",
+                      (unsigned long)words.count);
+        [self transcriptionUIIdle];
+        return;
+    }
     if (self.retranscribeWhenDone) {
         self.retranscribeWhenDone = NO;
         SpliceKit_log(@"[Captions] A fresh transcription was asked for while this one ran; transcribing again");
@@ -48,8 +55,26 @@
                   (unsigned long)self.mutableWords.count);
 }
 
+// The spinner off and the Transcribe button back, with the words the panel holds.
+- (void)transcriptionUIIdle {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.spinner.hidden = YES;
+        [self.spinner stopAnimation:nil];
+        self.transcribeButton.enabled = YES;
+        self.statusLabel.stringValue = [NSString stringWithFormat:@"%lu words, %lu segments",
+            (unsigned long)self.mutableWords.count, (unsigned long)self.mutableSegments.count];
+    });
+}
+
 - (void)transcriptionFailedWithError:(NSString *)error {
     self.retranscribeWhenDone = NO;
+    if (self.discardRunningTranscription) {
+        // The words given by hand stand; the failure of the run they replaced is moot.
+        self.discardRunningTranscription = NO;
+        SpliceKit_log(@"[Captions] A transcription replaced by words given by hand failed: %@", error);
+        [self transcriptionUIIdle];
+        return;
+    }
     self.status = SpliceKitCaptionStatusError;
     self.errorMessage = error;
     dispatch_async(dispatch_get_main_queue(), ^{

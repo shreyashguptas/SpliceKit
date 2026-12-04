@@ -165,8 +165,10 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
 #pragma mark - Transcription (Built-in Parakeet)
 
 - (void)transcribeTimeline {
-    // A run starting now covers any fresh transcription asked for earlier.
+    // A run starting now covers any fresh transcription asked for earlier, and is newer
+    // than any words given by hand.
     self.retranscribeWhenDone = NO;
+    self.discardRunningTranscription = NO;
     self.status = SpliceKitCaptionStatusTranscribing;
     dispatch_async(dispatch_get_main_queue(), ^{
         self.spinner.hidden = NO;
@@ -372,6 +374,12 @@ const double kWP_FadeOutDuration = 5.0 / 30.0;
 
     NSArray<SpliceKitTranscriptWord *> *normalizedWords =
         [self normalizedCaptionWordsFromWords:words context:@"Manual caption words"];
+    if (self.status == SpliceKitCaptionStatusTranscribing) {
+        // A transcription still running would replace these words when it lands.
+        self.discardRunningTranscription = YES;
+        self.retranscribeWhenDone = NO;
+        SpliceKit_log(@"[Captions] Words given by hand while a transcription runs: its result will be dropped");
+    }
     @synchronized (self.mutableWords) {
         [self.mutableWords removeAllObjects];
         [self.mutableWords addObjectsFromArray:normalizedWords];

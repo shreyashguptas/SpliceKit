@@ -134,6 +134,10 @@ extern NSNotificationName const SpliceKitCaptionDidGenerateNotification;
 // changed since it started): when that one finishes, the panel transcribes again
 // instead of offering its words.
 @property (nonatomic) BOOL retranscribeWhenDone;
+// Set when words are given by hand (captions.setWords) while a transcription runs: those
+// words are the newer request, so that transcription's result is dropped when it lands
+// instead of replacing them.
+@property (nonatomic) BOOL discardRunningTranscription;
 // Why these words no longer fit the open project (a word from media no clip uses any
 // more, or one past the project's end), or nil when they do.
 - (NSString *)staleReasonForWordsInOpenProject:(NSArray<SpliceKitTranscriptWord *> *)words;
