@@ -703,7 +703,22 @@ NSDictionary *SpliceKit_handleAudioSetEnhancements(NSDictionary *params) {
             NSMutableDictionary *out = [@{@"handle": params[@"handle"], @"name": SpliceKit_displayNameForItem(clip) ?: @"",
                                           @"before": before} mutableCopy];
             if (!anyChange) { out[@"status"] = @"ok"; out[@"note"] = @"nothing requested; this is the current state"; result = out; return; }
-            if (dryRun) { out[@"status"] = @"dry_run"; result = out; return; }
+            if (dryRun) {
+                // What would change: each setting given, on or off with its amount.
+                NSMutableDictionary *requested = [NSMutableDictionary dictionary];
+                Change changes[3] = {loud, noise, voice};
+                NSArray *names = @[@"loudness", @"noiseRemoval", @"voiceIsolation"];
+                for (int k = 0; k < 3; k++) {
+                    if (!changes[k].given) continue;
+                    NSMutableDictionary *r = [@{@"enabled": @(changes[k].enable)} mutableCopy];
+                    if (changes[k].havePercent) r[@"percent"] = @(changes[k].percent);
+                    requested[names[k]] = r;
+                }
+                if (haveUniformity) requested[@"loudnessUniformity"] = @(uniformity);
+                if (haveHum) requested[@"humRemoval"] = humOn ? (humCode == 7 ? @"50Hz" : @"60Hz") : @"off";
+                out[@"requested"] = requested;
+                out[@"status"] = @"dry_run"; result = out; return;
+            }
 
             NSMutableArray *errors = [NSMutableArray array];
             NSMutableArray *done = [NSMutableArray array];

@@ -422,7 +422,7 @@ def set_audio_enhancements(handle: str, loudness: float | str | bool | None = No
         noise_removal: Noise Removal amount, percent.
         voice_isolation: Voice Isolation amount, percent.
         hum_removal: "off", "50Hz" or "60Hz".
-        dry_run: report the current settings; change nothing.
+        dry_run: report the current settings and what would be set; change nothing.
 
     Turning on a cleanup the clip has not been analysed for starts Final Cut Pro's
     analysis first, as the inspector does; the answer says so.
@@ -442,7 +442,21 @@ def set_audio_enhancements(handle: str, loudness: float | str | bool | None = No
     status = r.get("status")
     if "after" not in r:
         head = "DRY RUN — nothing changed. " if status == "dry_run" else ""
-        return "\n".join([f"{head}Audio Enhancements of {r.get('handle', handle)} {name}:"] + _enh_block(r.get("before")))
+        lines = [f"{head}Audio Enhancements of {r.get('handle', handle)} {name}:"] + _enh_block(r.get("before"))
+        requested = r.get("requested")
+        if isinstance(requested, dict) and requested:
+            lines.append("Would set:")
+            for key, label in (("loudness", "Loudness"), ("noiseRemoval", "Noise removal"),
+                               ("voiceIsolation", "Voice isolation")):
+                ask = requested.get(key)
+                if isinstance(ask, dict):
+                    amount = f" ({ask['percent']}%)" if ask.get("percent") is not None else ""
+                    lines.append(f"  {label}: {'on' if ask.get('enabled') else 'off'}{amount}")
+            if requested.get("loudnessUniformity") is not None:
+                lines.append(f"  Loudness uniformity: {requested['loudnessUniformity']}%")
+            if requested.get("humRemoval"):
+                lines.append(f"  Hum removal: {requested['humRemoval']}")
+        return "\n".join(lines)
     lines = [f"Audio Enhancements {'set' if status == 'ok' else str(status)}: {r.get('handle', handle)} {name}",
              "Before:"] + _enh_block(r.get("before")) + ["After:"] + _enh_block(r.get("after"))
     if r.get("analysisStarted"):

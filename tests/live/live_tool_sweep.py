@@ -178,6 +178,8 @@ def skip(reason: str, **args) -> Case:
 # never hard-codes a handle (they are per-session) or a media path (per-machine).
 #   $SPINE_CLIP       first clip on the primary storyline
 #   $CONNECTED_CLIP   the connected clip above it
+#   $MIDDLE_CLIP      a primary-storyline clip with a clip on both sides ($SPINE_CLIP if none)
+#   $AUDIO_CLIP       a clip with audio, primary storyline first
 #   $EFFECT_STACK     effect-stack handle of the selected clip
 #   $MEDIA_FILE       absolute path of a source media file used on the timeline
 #   $TMP              a scratch directory that the sweep removes afterwards
@@ -347,8 +349,8 @@ CASES.update({
                       expect=r"DRY RUN|media|no clip|transition"),
     "slip_clip": read(handle="$SPINE_CLIP", delta_seconds=0.5, dry_run=True,
                       expect=r"DRY RUN|media"),
-    "slide_clip": read(handle="$SPINE_CLIP", delta_seconds=-0.5, dry_run=True,
-                       expect=r"DRY RUN|media|no clip|transition"),
+    "slide_clip": read(handle="$MIDDLE_CLIP", delta_seconds=-0.5, dry_run=True,
+                       expect=r"DRY RUN|media|no clip|transition|both sides"),
     "freeze_frame": write(at_seconds="$T_EDIT", duration_seconds=1.0, undo=("Freeze Frame",),
                           require_undo=True, expect=r"Freeze frame OK"),
     "speed_ramp": read(handle="$SPINE_CLIP", from_rate=1.0, to_rate=0.5, steps=3, dry_run=True,
@@ -627,7 +629,7 @@ CASES.update({
     "duck_audio": Case(args={"target_handles": ["$CONNECTED_CLIP"],
                              "speech_ranges": "[[$T_HOME, $T_B]]", "dry_run": True},
                        kind="read", expect=r"DRY RUN"),
-    "set_audio_enhancements": read(handle="$CONNECTED_CLIP", expect=r"Audio Enhancements of"),
+    "set_audio_enhancements": read(handle="$AUDIO_CLIP", expect=r"Audio Enhancements of"),
 
     # ---------------------------------------------------------------- mixer
     "mixer_set_volume": Case(args={"handle": "$MIXER_VOLUME", "volume_db": 0.0},
@@ -887,6 +889,13 @@ class Sweep:
         # A clip with footage, never the gap the primary storyline starts with: batch_export
         # and the dual timeline need something to act on.
         self.placeholders["$SPINE_CLIP"] = (media or spine or [{}])[0].get("handle", "")
+        middle = [i for k, i in enumerate(spine) if 0 < k < len(spine) - 1 and i in media
+                  and spine[k - 1] in media and spine[k + 1] in media]
+        self.placeholders["$MIDDLE_CLIP"] = (middle[0].get("handle", "") if middle
+                                             else self.placeholders["$SPINE_CLIP"])
+        audio = [i for i in media + connected if i.get("hasAudio")]
+        self.placeholders["$AUDIO_CLIP"] = (audio[0].get("handle", "") if audio
+                                            else self.placeholders["$SPINE_CLIP"])
         lane1 = [c for c in connected if c.get("lane") == 1] or connected
         self.placeholders["$CONNECTED_CLIP"] = ((lane1[0].get("handle") if lane1 else "")
                                                 or self.placeholders["$SPINE_CLIP"])

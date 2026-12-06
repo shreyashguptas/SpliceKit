@@ -1100,7 +1100,7 @@ static NSDictionary *SKL_describeFormat(id sequence) {
         }
         for (NSString *key in @[@"displayRate", @"displaySize", @"displayFormat", @"displayColorSpace", @"colorSpaceName"]) {
             id v = SKL_send(props, key);
-            if ([v isKindOfClass:[NSString class]]) out[key] = v;
+            if ([v isKindOfClass:[NSString class]] && [v length]) out[key] = v;
         }
         for (NSString *key in @[@"fieldDominance", @"paspH", @"paspV"]) {
             SEL sel = NSSelectorFromString(key);
