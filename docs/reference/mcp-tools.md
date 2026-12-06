@@ -803,13 +803,15 @@ close_transcript()                             # close the Transcript Editor
 
 Word edges are refined after every engine by default (`alignment="refine"`): the `word-aligner`
 helper (no speech model, nothing downloaded) moves each word's start and end onto where the voice
-starts and stops in the audio, within 0.35 s of the engine's time and never across a neighbour,
-with a 20 ms guard so a cut at the edge never clips a consonant. The engines' own times were
-measured up to 0.3 s off. It also reports voice that no word covers (over 0.25 s: a restart or
+starts and stops in the audio (up to 0.35 s earlier than the engine's time, or later by up to the
+word's length) and never across a neighbour or a pause, with a 20 ms guard so a cut at the edge
+never clips a consonant. Whisper's own edges were measured 373 ms off at the median (it folds
+each pause into the next word); refined, 28 ms. It also reports voice that no word covers (over 0.25 s: a restart or
 word the engine dropped); `get_transcript` lists each as a warning, "voice with no words at
 12.3–12.9 s — a restart or word may be missing", together with how many words moved.
-`alignment="none"` keeps the engine's times. `verbatim=True` prompts Whisper with disfluent text
-and turns its suppression off, and makes Parakeet keep its raw tokens, so "um", repeats and
+`alignment="none"` keeps the engine's times. `verbatim=True` decodes Whisper a second time, prompted
+with disfluent text, and puts those words on the first pass's times (about twice as long); it
+makes Parakeet keep its raw tokens, so "um", repeats and
 restarts stay in the transcript instead of being tidied away. Asking for a setting the current
 transcript was not made with transcribes again. `delete_transcript_words` takes `pad_ms` (keep at
 least that much audio next to the words kept on each side; 0, the default, cuts exactly at the

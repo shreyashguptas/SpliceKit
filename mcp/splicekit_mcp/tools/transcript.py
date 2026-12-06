@@ -52,7 +52,8 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
             setting; asking for one the transcript was not made with transcribes again.
         verbatim: word for word: Whisper is prompted to keep "um", "uh", restarts and
             repeats ("you can… as soon as you put") instead of tidying them into a clean
-            sentence, and Parakeet keeps its raw tokens. Whisper and Parakeet only. Omit to
+            sentence (a second, prompted pass: about twice as long), and Parakeet keeps
+            its raw tokens. Whisper and Parakeet only. Omit to
             keep the current setting (default False); a change transcribes again.
         wait: return only when the transcript is ready (or failed), with its status, word
             count and any skipped clips, instead of returning at once. Default False.

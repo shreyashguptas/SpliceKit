@@ -136,12 +136,17 @@ class AlignmentSourceTests(unittest.TestCase):
         src = read(PANEL / "SpliceKitTranscriptPanel+Parakeet.m")
         self.assertEqual(len(re.findall(r'if \(self\.verbatim\) \[\w+ addObject:@"--verbatim"\]', src)), 2)
 
-    def test_whisper_verbatim_prompts_and_stops_suppressing(self):
+    def test_whisper_verbatim_is_a_second_prompted_pass_on_the_plain_times(self):
+        # WhisperKit's word times are wrong after a prompt, and with blank suppression off
+        # (or looking at the wrong position) the decoder ended every window at once: live,
+        # one "word" of control tokens at 29.3 s on an 18 s file.
         src = read(ROOT / "helpers" / "whisper-transcriber" / "Sources" / "main.swift")
         self.assertIn('args.contains("--verbatim")', src)
-        self.assertIn("options.promptTokens = verbatimPromptTokens", src)
-        self.assertIn("options.suppressBlank = false", src)
-        self.assertIn("options.supressTokens = []", src)
+        self.assertIn("prompted.promptTokens = verbatimPromptTokens", src)
+        self.assertIn("words = mergeVerbatim(timed: words, verbatim: spoken)", src)
+        self.assertIn("whisper.textDecoder.logitsFilters = [FirstSampleFilter(", src)
+        self.assertNotIn("suppressBlank = false", src)
+        self.assertNotIn("supressTokens = []", src)
 
     def test_parakeet_verbatim_keeps_raw_tokens(self):
         src = read(ROOT / "helpers" / "parakeet-transcriber" / "Sources" / "main.swift")

@@ -176,9 +176,12 @@ speech model:
 - It reads the audio as 16 kHz mono and measures energy and spectral flux every 10 ms.
 - An adaptive noise floor (a low percentile of the frame energies) with hysteresis marks
   where the voice is; short bursts next to it (a final "t" or "k") count as voice.
-- Each word's start and end move to the nearest voice onset and offset within ±0.35 s of
-  the engine's time, never past the next or previous word, then a 20 ms guard is added so
-  a cut at the edge keeps the whole word.
+- Each word's start and end move to the nearest voice onset and offset: up to 0.35 s
+  earlier than the engine's time, and later by up to the word's own length (Whisper starts
+  each word where the one before it ended, so its starts run early by the whole pause),
+  never past the next or previous word and never across a pause of 0.25 s or more. Then a
+  20 ms guard is added so a cut at the edge keeps the whole word. On the test fixture,
+  Whisper's edges were 373 ms off at the median (728 ms at worst); refined, 28 ms (39 ms).
 - Voice that no word covers for more than 0.25 s is reported as speech without words:
   usually a restart or a word the engine dropped.
 
@@ -194,7 +197,7 @@ Whisper is trained on tidied transcripts, so it drops "um" and "uh" and merges a
 editing, ask for verbatim:
 
 ```python
-open_transcript(verbatim=True)         # Whisper: disfluent prompt, no suppression; Parakeet: raw tokens
+open_transcript(verbatim=True)         # Whisper: a second, prompted pass for the words; Parakeet: raw tokens
 ```
 
 Apple Speech and FCP's engine ignore `verbatim` (the answer says so). Asking for an

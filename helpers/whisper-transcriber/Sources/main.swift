@@ -1,4 +1,5 @@
 import Foundation
+import CoreML
 import WhisperKit
 
 // Usage:
@@ -7,10 +8,15 @@ import WhisperKit
 //
 // --verbatim: word for word. Whisper was trained on tidied transcripts, so by default it
 // drops "um"/"uh", repeats and restarts ("you can… as soon as you put a filament in"
-// comes back as one clean sentence). With --verbatim the decoder is conditioned on a
-// disfluent prompt (the way OpenAI suggests keeping fillers), blank and token
-// suppression stay off, and nothing is filtered afterwards. Without it, decoding is
-// exactly as before.
+// comes back as one clean sentence). With --verbatim each file is decoded twice: once as
+// usual, for the word times, and once conditioned on a disfluent prompt (the way OpenAI
+// suggests keeping fillers), for the words. WhisperKit's word times are wrong after a
+// prompt (live: every word of an 18 s file put at 29.3–30.1 s), so the prompted words take
+// the times of the same words in the plain pass (mergeVerbatim), and the words only the
+// prompted pass has share the time around them; SpliceKit's word aligner then moves every
+// edge onto the audio. WhisperKit's blank filter also misses the first sampled token after
+// a prompt, so the decoder ended every window at once: FirstSampleFilter does that check.
+// Without --verbatim, decoding is exactly as before.
 //
 // Output contract matches parakeet-transcriber:
 //   Single mode: JSON array of word dicts to stdout
@@ -49,6 +55,24 @@ let showProgress = args.contains("--progress")
 let batchMode = args.contains("--batch")
 let verbatim = args.contains("--verbatim")
 // The conditioning prompt for --verbatim: text in the style the transcript should keep.
+/// With a prompt, the decoder's input is <|startofprev|> prompt <|startoftranscript|>
+/// <|lang|> <|task|> <|0.00|>; WhisperKit's SuppressBlankFilter then looks at the wrong
+/// position. This one stops end-of-text and a bare space as the first sampled token, as
+/// Whisper does without a prompt.
+final class FirstSampleFilter: LogitsFiltering {
+    let startOfTranscript: Int
+    let suppressed: [[NSNumber]]
+    init(_ special: SpecialTokens) {
+        startOfTranscript = special.startOfTranscriptToken
+        suppressed = [[0, 0, special.whitespaceToken as NSNumber], [0, 0, special.endToken as NSNumber]]
+    }
+    func filterLogits(_ logits: MLMultiArray, withTokens tokens: [Int]) -> MLMultiArray {
+        guard let sot = tokens.lastIndex(of: startOfTranscript), tokens.count == sot + 4 else { return logits }
+        logits.fill(indexes: suppressed, with: -FloatType.infinity)
+        return logits
+    }
+}
+
 let verbatimPrompt = "Um, uh, so, so I- I mean, you know, I was, uh, I was gonna, like, the the thing, hmm."
 
 // Default to large-v3-turbo (much faster, nearly identical quality for captions).
@@ -155,7 +179,9 @@ func extractWords(from transcription: [TranscriptionResult]) -> [[String: Any]] 
         for segment in result.segments {
             if let wt = segment.words, !wt.isEmpty {
                 for w in wt {
-                    let trimmed = w.word.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmed = w.word
+                        .replacingOccurrences(of: "<\\|[^|>]*\\|>", with: "", options: .regularExpression)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty { continue }
                     words.append([
                         "word": trimmed,
@@ -165,8 +191,12 @@ func extractWords(from transcription: [TranscriptionResult]) -> [[String: Any]] 
                     ])
                 }
             } else {
-                // Fallback: emit the whole segment as one word if no per-word timing.
-                let trimmed = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Fallback: emit the whole segment as one word if no per-word timing,
+                // without the decoder's control tokens (<|en|>, <|0.00|>, ...): a segment
+                // of nothing else is no word at all.
+                let trimmed = segment.text
+                    .replacingOccurrences(of: "<\\|[^|>]*\\|>", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     words.append([
                         "word": trimmed,
@@ -179,6 +209,70 @@ func extractWords(from transcription: [TranscriptionResult]) -> [[String: Any]] 
         }
     }
     return normalizedWordTimings(words)
+}
+
+/// --verbatim: the prompted pass's words with the plain pass's times. The two word lists are
+/// matched on their letters (longest common subsequence); a matched word takes the plain
+/// word's times, and a run of words only the prompted pass has (a filler, a restart) shares
+/// the time between the matched words around it, by letters. Whisper folds the pause before
+/// a word into that word, so when there is next to no time between them the run takes the
+/// first half of the next matched word, which then starts after it.
+func mergeVerbatim(timed: [[String: Any]], verbatim: [[String: Any]]) -> [[String: Any]] {
+    func key(_ w: [String: Any]) -> String {
+        String(((w["word"] as? String) ?? "").lowercased().unicodeScalars
+            .filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+    let a = timed.map(key), b = verbatim.map(key)
+    if a.isEmpty || b.isEmpty { return b.isEmpty ? timed : verbatim }
+    // LCS table, then walk it for the matched pairs.
+    var lcs = [[Int]](repeating: [Int](repeating: 0, count: b.count + 1), count: a.count + 1)
+    for i in stride(from: a.count - 1, through: 0, by: -1) {
+        for j in stride(from: b.count - 1, through: 0, by: -1) {
+            lcs[i][j] = (!a[i].isEmpty && a[i] == b[j]) ? lcs[i + 1][j + 1] + 1 : max(lcs[i + 1][j], lcs[i][j + 1])
+        }
+    }
+    var matchOf = [Int?](repeating: nil, count: b.count)
+    var i = 0, j = 0
+    while i < a.count && j < b.count {
+        if !a[i].isEmpty && a[i] == b[j] { matchOf[j] = i; i += 1; j += 1 }
+        else if lcs[i + 1][j] >= lcs[i][j + 1] { i += 1 } else { j += 1 }
+    }
+    var out = verbatim
+    var starts = [Float](repeating: 0, count: b.count), ends = [Float](repeating: 0, count: b.count)
+    for (j, m) in matchOf.enumerated() {
+        if let m {
+            starts[j] = floatValue(timed[m]["startTime"]) ?? 0
+            ends[j] = floatValue(timed[m]["endTime"]) ?? starts[j]
+        }
+    }
+    let firstStart = floatValue(timed.first?["startTime"]) ?? 0
+    let lastEnd = floatValue(timed.last?["endTime"]) ?? firstStart
+    j = 0
+    while j < b.count {
+        if matchOf[j] != nil { j += 1; continue }
+        var k = j
+        while k < b.count && matchOf[k] == nil { k += 1 }
+        // The run j..<k of unmatched words.
+        let lo: Float = j > 0 ? ends[j - 1] : firstStart
+        var hi: Float = k < b.count ? starts[k] : lastEnd
+        let letters = (j..<k).map { Float(max(1, b[$0].count)) }
+        if k < b.count && hi - lo < 0.08 * Float(k - j) {
+            hi = max(hi, (starts[k] + ends[k]) / 2)
+            starts[k] = hi
+        }
+        let total = letters.reduce(0, +)
+        var t = lo
+        for (n, idx) in (j..<k).enumerated() {
+            let d = max(hi - lo, 0) * letters[n] / total
+            starts[idx] = t; ends[idx] = t + d; t += d
+        }
+        j = k
+    }
+    for idx in out.indices {
+        out[idx]["startTime"] = starts[idx]
+        out[idx]["endTime"] = ends[idx]
+    }
+    return normalizedWordTimings(out)
 }
 
 let semaphore = DispatchSemaphore(value: 0)
@@ -268,6 +362,7 @@ Task {
             if let tokenizer = whisper.tokenizer {
                 verbatimPromptTokens = tokenizer.encode(text: " " + verbatimPrompt)
                     .filter { $0 < tokenizer.specialTokens.specialTokenBegin }
+                whisper.textDecoder.logitsFilters = [FirstSampleFilter(tokenizer.specialTokens)]
             } else {
                 printError("INFO: --verbatim: no tokenizer loaded, so the disfluent prompt is not used")
             }
@@ -302,17 +397,17 @@ Task {
                 wordTimestamps: true,
                 chunkingStrategy: .none
             )
-            if verbatim {
-                // Condition on disfluent text and suppress nothing (no blank suppression,
-                // no token list), so fillers, repeats and restarts are decoded as spoken.
-                options.promptTokens = verbatimPromptTokens
-                options.suppressBlank = false
-                options.supressTokens = []
-            }
-
             do {
                 let results = try await whisper.transcribe(audioPath: entry.file, decodeOptions: options)
-                let words = extractWords(from: results)
+                var words = extractWords(from: results)
+                if verbatim, verbatimPromptTokens != nil {
+                    // Again, conditioned on disfluent text, so fillers, repeats and restarts
+                    // are decoded as spoken; the times come from the pass above.
+                    var prompted = options
+                    prompted.promptTokens = verbatimPromptTokens
+                    let spoken = extractWords(from: try await whisper.transcribe(audioPath: entry.file, decodeOptions: prompted))
+                    words = mergeVerbatim(timed: words, verbatim: spoken)
+                }
                 if batchMode {
                     allResults.append(["file": entry.file, "words": words])
                 } else {

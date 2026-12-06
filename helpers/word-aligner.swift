@@ -24,18 +24,23 @@
 //      floor-to-speech span), and the voiced run is extended either way while the energy
 //      stays above the low threshold (floor + max(6 dB, 20%)). That catches the quiet
 //      start of a word ("s", "f", "h") without calling breath noise speech.
-//   4. Every word's start may move within ±0.35 s of its estimate, and its end too, but
-//      words keep their order and never cross: word i ends at or before word i+1 starts.
+//   4. Every word's start and end may move up to 0.35 s earlier than its estimate, and
+//      later by up to the estimate's own length (at least 0.35 s): Whisper starts a word
+//      where the one before it ended, folding the pause into it, and ends it early rather
+//      than late (on real speech its starts ran up to 0.75 s early). Words keep their
+//      order and never cross: word i ends at or before word i+1 starts.
 //      Within those windows one dynamic programme segments the frames into
 //      gap, word 1, gap, word 2, …, word N, gap, minimising
 //        1.0 for every voiced frame left in a gap (speech that belongs to no word)
-//      + 0.3 for every unvoiced frame inside a word (a word should not hold a pause; a stop
-//            closure inside a word costs a little, a whole pause a lot)
+//      + 0.3 for every unvoiced frame inside a word (a stop closure costs a little), 1.5 for
+//            every frame of a pause of 0.25 s or more (a word never holds a pause, so one
+//            whose estimate spans a restart and the pause after it takes its own voice)
 //      − 0.5 × onset strength at each start, − 0.5 × offset strength at each end
 //      + 0.5 × the energy at a boundary where one word runs straight into the next (no
 //            pause: the boundary goes to the quietest point between them)
-//      + 0.5 × (shift / 0.35 s)² for every edge (a gentle pull towards the estimate, so
-//            ties keep the engine's time)
+//      + 0.5 × (shift / scale)² for every edge, the scale 0.35 s earlier and the estimate's
+//            length (at least 0.35 s) later (a gentle pull towards the estimate, so ties
+//            keep the engine's time)
 //      + 0.5 × (ln(length / expected) / 0.6)² for every word, the expected length being its
 //            letters at the speaker's rate (the estimates' total length over their total
 //            letters), at least 120 ms: a short word next to a long one with no pause
@@ -424,16 +429,36 @@ func normalised(_ raw: [Double]) -> [Double] {
 let onsetStrength = normalised(onsetRaw)
 let offsetStrength = normalised(offsetRaw)
 
-// Cumulative voiced / unvoiced counts: cv[b] = voiced frames before boundary b.
-var cv = [Int](repeating: 0, count: frameCount + 1)
-for k in 0..<frameCount { cv[k + 1] = cv[k] + (voiced[k] ? 1 : 0) }
-func voicedBetween(_ a: Int, _ b: Int) -> Double { b > a ? Double(cv[b] - cv[a]) : 0 }
-func unvoicedBetween(_ a: Int, _ b: Int) -> Double { b > a ? Double((b - a) - (cv[b] - cv[a])) : 0 }
-
 // MARK: - Segmentation (dynamic programme over word edges)
 
 let costVoicedInGap = 1.0
 let costSilenceInWord = 0.3
+let costPauseInWord = 1.5
+let longPauseFrames = 25
+
+// Cumulative costs: cv[b] = voiced frames before boundary b; cu[b] = the cost of holding the
+// unvoiced frames before b inside a word: costSilenceInWord for a frame of a short silence
+// (a stop closure), costPauseInWord for one of a pause of longPauseFrames (0.25 s) or more.
+// A pause is never part of a word, so a word whose estimate spans a restart and a pause
+// takes its own voice and leaves the restart as speech without words.
+var cv = [Int](repeating: 0, count: frameCount + 1)
+var cu = [Double](repeating: 0, count: frameCount + 1)
+do {
+    var k = 0
+    while k < frameCount {
+        var j = k
+        while j < frameCount && voiced[j] == voiced[k] { j += 1 }
+        let perFrame = voiced[k] ? 0 : (j - k >= longPauseFrames ? costPauseInWord : costSilenceInWord)
+        for h in k..<j {
+            cv[h + 1] = cv[h] + (voiced[h] ? 1 : 0)
+            cu[h + 1] = cu[h] + perFrame
+        }
+        k = j
+    }
+}
+func voicedBetween(_ a: Int, _ b: Int) -> Double { b > a ? Double(cv[b] - cv[a]) : 0 }
+func silenceInWordCost(_ a: Int, _ b: Int) -> Double { b > a ? cu[b] - cu[a] : 0 }
+
 let rewardEdge = 0.5
 let costJoinEnergy = 0.5
 let costShift = 0.5
@@ -492,12 +517,22 @@ var refinedStart = estStart, refinedEnd = estEnd
 if n > 0 && frameCount >= minWordFrames * n {
     struct Range { let lo: Int; let hi: Int }
     var startWin = [Range](), endWin = [Range]()
+    // An edge may move maxShift earlier, and later by up to the engine's own word length:
+    // Whisper starts a word where the one before it ended, folding the pause into it, and
+    // ends it early rather than late (the AI-edit fixture, live: starts up to 0.75 s early,
+    // ends up to 0.36 s early). Kept to ±maxShift, every word took the voice of the word
+    // before it; an end allowed far earlier took a restart in the pause before the word.
+    var lateScale = [Int](repeating: shiftFrames, count: n)
     for i in 0..<n {
-        startWin.append(Range(lo: max(0, estStart[i] - shiftFrames), hi: min(frameCount, estStart[i] + shiftFrames)))
-        endWin.append(Range(lo: max(0, estEnd[i] - shiftFrames), hi: min(frameCount, estEnd[i] + shiftFrames)))
+        lateScale[i] = max(shiftFrames, estEnd[i] - estStart[i])
+        startWin.append(Range(lo: max(0, estStart[i] - shiftFrames),
+                              hi: min(frameCount, max(estStart[i] + shiftFrames, estEnd[i] + shiftFrames - minWordFrames))))
+        endWin.append(Range(lo: max(0, estEnd[i] - shiftFrames),
+                            hi: min(frameCount, estEnd[i] + lateScale[i])))
     }
-    func shiftCost(_ b: Int, _ est: Int) -> Double {
-        let d = Double(b - est) / Double(shiftFrames)
+    // The pull towards the estimate: over maxShift earlier, over the word's length later.
+    func shiftCost(_ b: Int, _ est: Int, _ i: Int) -> Double {
+        let d = Double(b - est) / Double(b > est ? lateScale[i] : shiftFrames)
         return costShift * d * d
     }
     let inf = Double.infinity
@@ -511,7 +546,8 @@ if n > 0 && frameCount >= minWordFrames * n {
         var g = [Double](repeating: inf, count: sw.hi - sw.lo + 1)
         var bg = [Int](repeating: -1, count: g.count)
         for s in sw.lo...sw.hi {
-            let edge = shiftCost(s, estStart[i]) - rewardEdge * (s < frameCount ? onsetStrength[s] : 0)
+            let edge = shiftCost(s, estStart[i], i)
+                - rewardEdge * (s < frameCount ? onsetStrength[s] : 0)
             if i == 0 {
                 g[s - sw.lo] = edge + costVoicedInGap * voicedBetween(sw.lo, s)
                 continue
@@ -536,14 +572,15 @@ if n > 0 && frameCount >= minWordFrames * n {
         var f = [Double](repeating: inf, count: ew.hi - ew.lo + 1)
         var bf = [Int](repeating: -1, count: f.count)
         for e in ew.lo...ew.hi {
-            let edge = shiftCost(e, estEnd[i]) - rewardEdge * (e > 0 ? offsetStrength[e - 1] : 0)
+            let edge = shiftCost(e, estEnd[i], i)
+                - rewardEdge * (e > 0 ? offsetStrength[e - 1] : 0)
             var best = inf, arg = -1
             let sHi = min(sw.hi, e - minWordFrames)
             if sw.lo <= sHi {
                 for s in sw.lo...sHi {
                     let prev = g[s - sw.lo]
                     if prev == inf { continue }
-                    let c = prev + costSilenceInWord * unvoicedBetween(s, e) + lengthCost(e - s, i)
+                    let c = prev + silenceInWordCost(s, e) + lengthCost(e - s, i)
                     if c < best { best = c; arg = s }
                 }
             }

@@ -113,6 +113,18 @@ def perturb(truth, seed=11, amount=0.3):
     return words
 
 
+def whisper_like(truth, seed=13):
+    """Whisper's estimate: each word starts where the word before it ended (the pause folded
+    into it), and its end is up to 0.25 s early or 0.1 s late, as measured on real speech."""
+    rng = random.Random(seed)
+    words, previous_end = [], max(0.0, truth[0][1] - 0.3)
+    for text, start, end in truth:
+        e = max(previous_end + 0.06, end + rng.uniform(-0.25, 0.1))
+        words.append({"word": text, "startTime": round(previous_end, 3), "endTime": round(e, 3)})
+        previous_end = e
+    return words
+
+
 def edge_errors(truth, words, start_key, end_key):
     errors = []
     for (_, s, e), w in zip(truth, words):
@@ -143,22 +155,30 @@ class WordAlignerBenchmark(unittest.TestCase):
             raise unittest.SkipTest(f"say could not synthesize the fixture: {exc}")
         cls.audio = folder / "speech.wav"
         cls.estimate = perturb(cls.truth)
-        words_file = folder / "words.json"
-        words_file.write_text(json.dumps(cls.estimate))
-        ran = subprocess.run([str(cls.binary), str(cls.audio), "--words", str(words_file)],
-                             capture_output=True, text=True, timeout=120)
-        if ran.returncode != 0:
-            raise AssertionError("word-aligner failed:\n" + ran.stderr[-4000:])
-        cls.result = json.loads(ran.stdout)
+        cls.result = cls._align(cls.estimate)
         cls.words = cls.result["words"]
         cls.before = edge_errors(cls.truth, cls.estimate, "startTime", "endTime")
         cls.after = edge_errors(cls.truth, cls.words, "start", "end")
+        cls.whisper = whisper_like(cls.truth)
+        cls.whisper_words = cls._align(cls.whisper)["words"]
+        cls.whisper_before = edge_errors(cls.truth, cls.whisper, "startTime", "endTime")
+        cls.whisper_after = edge_errors(cls.truth, cls.whisper_words, "start", "end")
         if "-v" in sys.argv or "--verbose" in sys.argv:
-            print(f"\nword-aligner on {len(cls.truth)} words, edges perturbed by up to ±0.3 s:\n"
-                  f"  before: median {median(cls.before) * 1000:.0f} ms, worst {cls.before[-1] * 1000:.0f} ms\n"
-                  f"  after:  median {median(cls.after) * 1000:.0f} ms, worst {cls.after[-1] * 1000:.0f} ms\n"
-                  f"  speechWithoutWords: {cls.result['speechWithoutWords']} (planted "
+            for label, before, after in (("edges perturbed by up to ±0.3 s", cls.before, cls.after),
+                                         ("Whisper-like starts", cls.whisper_before, cls.whisper_after)):
+                print(f"\nword-aligner on {len(cls.truth)} words, {label}:\n"
+                      f"  before: median {median(before) * 1000:.0f} ms, worst {before[-1] * 1000:.0f} ms\n"
+                      f"  after:  median {median(after) * 1000:.0f} ms, worst {after[-1] * 1000:.0f} ms")
+            print(f"  speechWithoutWords: {cls.result['speechWithoutWords']} (planted "
                   f"{cls.planted[0]:.2f}-{cls.planted[1]:.2f} s)")
+
+    @classmethod
+    def _align(cls, estimate):
+        ran = subprocess.run([str(cls.binary), str(cls.audio), "--words", "-"], input=json.dumps(estimate),
+                             capture_output=True, text=True, timeout=120)
+        if ran.returncode != 0:
+            raise AssertionError("word-aligner failed:\n" + ran.stderr[-4000:])
+        return json.loads(ran.stdout)
 
     @classmethod
     def tearDownClass(cls):
@@ -184,6 +204,14 @@ class WordAlignerBenchmark(unittest.TestCase):
         self.assertLess(self.after[-1], 0.080, f"worst {self.after[-1] * 1000:.1f} ms: "
                         f"{sorted(worst, key=lambda x: -max(x[0], x[1]))[:3]}")
 
+    def test_whisper_like_starts_are_moved_onto_the_word(self):
+        # Every start early by the whole pause before it: a word must not take the voice of
+        # the word before it.
+        self.assertGreater(median(self.whisper_before), 0.1, "the Whisper-like estimate should be off")
+        self.assertLess(median(self.whisper_after), 0.030,
+                        f"median {median(self.whisper_after) * 1000:.1f} ms")
+        self.assertLess(self.whisper_after[-1], 0.080, f"worst {self.whisper_after[-1] * 1000:.1f} ms")
+
     def test_words_never_overlap_or_cross(self):
         for a, b in zip(self.words, self.words[1:]):
             self.assertLess(a["start"], a["end"])
@@ -193,7 +221,11 @@ class WordAlignerBenchmark(unittest.TestCase):
         for w in self.words:
             moved = max(abs(w["start"] - w["originalStart"]), abs(w["end"] - w["originalEnd"]))
             self.assertAlmostEqual(w["adjusted"], moved, delta=0.0015)
-            self.assertLessEqual(abs(w["onset"] - w["originalStart"]), 0.35 + 0.011)
+            # Earlier by at most --max-shift; later by at most the estimate's own length.
+            length = max(0.35, w["originalEnd"] - w["originalStart"])
+            for edge, original in (("onset", "originalStart"), ("offset", "originalEnd")):
+                self.assertGreaterEqual(w[edge] - w[original], -0.35 - 0.011, (edge, w))
+                self.assertLessEqual(w[edge] - w[original], length + 0.011, (edge, w))
 
     def test_planted_restart_is_speech_without_words(self):
         p0, p1 = self.planted
@@ -226,7 +258,7 @@ class WordAlignerBuildTests(unittest.TestCase):
     def test_header_documents_the_method(self):
         header = SOURCE.read_text(encoding="utf-8").split("import AVFoundation")[0]
         for needle in ("16 kHz mono", "10 ms", "spectral flux", "noise floor", "hysteresis",
-                       "±0.35 s", "20 ms guard", "Speech without words"):
+                       "0.35 s earlier", "20 ms guard", "Speech without words"):
             self.assertIn(needle, header)
 
 
