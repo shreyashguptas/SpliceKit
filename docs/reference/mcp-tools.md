@@ -180,6 +180,15 @@ direct_timeline_action(action="alignToMusicMarkers")
 direct_timeline_action(action="duplicateCaptions", language="es", format_="SRT")
 ```
 
+#### By handle instead of the selection
+```
+direct_timeline_action(action="retimeReverse", handles=["obj_3"])          # reverse that clip
+direct_timeline_action(action="breakApartClipItems", handles=["obj_9"])    # break apart a compound clip
+```
+`handles` (a list, a JSON array or a comma-separated string) makes those clips the selection
+first, then runs the action on them. A handle that is not a clip in the open project refuses
+the whole call, with nothing changed.
+
 #### Raw selector fallback
 ```
 direct_timeline_action(selector="someTimelineModuleSelector:")   # sent to FFAnchoredTimelineModule with nil arguments
@@ -216,6 +225,56 @@ compound clip (FCP: reference clip, its `isReferenceClip` flag, verified on 12.3
 answers the same flag) has no single one, so `get_clip_info` reports no source file and no frame for it
 (`capture_clip_frame` renders it as the project shows it) and `get_timeline_clips` marks it [reference clip].
 `kind`, handles and `timings` are SpliceKit bookkeeping, not FCP terms.
+
+### Check the edit for mistakes
+```
+check_timeline()                                   # the whole timeline: one summary line per kind, then each finding
+check_timeline(start_seconds=40, end_seconds=70)   # only findings in that range
+check_timeline(min_clip_frames=2, format="json")   # every finding as JSON
+```
+Run it after each editing pass, before reporting the edit as done. Read-only, no rendering: it reads
+the timeline once (`timeline.getDetailedState`), the SpliceKit transcript once (`transcript.getState`,
+when it is ready) and, with `check_media` (default on), each media clip's source file
+(`timeline.getClipInfo` without a frame, at most 150 clips). It reports `flash_frame` (a clip or gap
+clip shorter than `min_clip_frames` frames, default 3, at the project's frame rate), `gap` (a gap clip
+on the primary storyline, and whether the timeline starts or ends with one; a gap covered by connected
+video is only a note), `disabled_clip` (Clip > Disable), `missing_media` (the source file is not on
+disk), `clipped_word` (a primary-storyline cut inside a word, 20 ms tolerance, and a word whose start
+a cut removed) and `hard_audio_cut` (info: a straight cut between two clips with audio and no
+transition). Each finding has a severity (error / warning / info), timeline seconds and timecode
+(non-drop-frame from the timeline's start), the clips' handles and names, and a fix naming the tool
+(`trim_clip`, `select_clips` + `timeline_destructive_action("delete")`, `get_audio_levels`...).
+The transcript cuts a word whose end an edit removed at the edit point, so a lost word ending cannot
+be seen from it: listen, or read the outgoing clip's end with `get_audio_levels`. A word only counts
+at a cut when it comes from the media of a clip at that cut (known from the media check), so a
+connected voice-over's words are not reported at cuts between clips of picture.
+
+### Review a range: what it shows, says and sounds like
+```
+review_range(40, 55)                     # clips, words said, 3 rendered frames, loudness, check_timeline
+review_range(40, 55, frames=6, target_lufs=-16, check=False)
+```
+One call after an edit, to see whether it came out right: the clips in the range (every lane), the
+words said there (the SpliceKit transcript, when ready), `frames` frames Final Cut Pro renders,
+evenly spaced, each as `analyze_frame`'s reading (exposure, cast, flat black...), the range's sound
+rendered by FCP (`export_range`'s pipeline) and measured as `measure_loudness` does, and what
+`check_timeline` finds in the range. Nothing on the timeline changes; the rendered WAV is removed.
+Read-only.
+
+### Read a frame as scopes
+```
+analyze_frame("obj_12")                    # the clip's midpoint, as FCP's renderer draws it
+analyze_frame("obj_12", time_seconds=14.5) # a time inside the clip
+analyze_frame(time_seconds=14.5)           # the primary-storyline clip at that time
+analyze_frame(format="json")               # the frame at the playhead, the numbers as JSON
+```
+Scopes as numbers for one frame of the edit, drawn by Final Cut Pro's renderer (the
+`capture_clip_frame` path: effects, titles and B-roll over the clip included; no playhead move) and
+measured by SpliceKit: Rec.709 luma (mean, median, a 10-bucket histogram, % clipped at >= 0.98 and
+crushed at <= 0.02), average R, G, B and the R-G / B-G balance (a cast indicator), mean HSV
+saturation, and the share of coloured pixels within ±10° of the vectorscope's skin-tone line (123°
+in YUV), with a plain reading ("bright, 4.2% highlights clipped, slight blue cast"). Read-only.
+Raw RPC: `timeline.captureClipFrame` (source "render"), which writes the PNG the tool decodes.
 
 ### Hear the audio of the clips
 ```
@@ -258,6 +317,44 @@ single source file; both are listed as skipped. A harsh audio cut: read the outg
 (`direct_timeline_action("applyAudioFadesDirect")` on the selected clip) or `changeAudioVolume`, and
 read again. `slice`, `edge window`, `jump` and the sparkline are SpliceKit bookkeeping, not FCP
 terms. Raw RPC: `timeline.getAudioLevels`.
+
+### Measure the loudness of a mix (EBU R128)
+```
+measure_loudness(path="/tmp/mix.wav")                         # integrated LUFS vs -14 (YouTube), true peak, LRA, flags
+measure_loudness(path="/tmp/mix.wav", target_lufs=-23)        # EBU R128 broadcast target
+measure_loudness(path="/tmp/mix.wav", start_seconds=30, end_seconds=90)   # one range of the file
+measure_loudness(path="", voice_path="/tmp/dialogue.wav", music_path="/tmp/music.wav")
+                                                              # voice-minus-music gap of two role stems
+measure_loudness(path="/tmp/mix.wav", voice_path=..., music_path=..., min_voice_gap_lu=12, detail="full")
+measure_loudness(from_timeline=True)                          # the open project's whole mix, rendered by FCP
+measure_loudness(from_timeline=True, start_seconds=30, end_seconds=90)    # a range of the timeline
+```
+EBU R128 loudness of an audio or media file on disk, per ITU-R BS.1770-4: integrated loudness
+(K-weighted, gated at -70 LUFS and 10 LU below), loudness range (LRA, EBU Tech 3342), short-term
+(3 s) and momentary (400 ms) maxima, true peak (dBTP, 4x oversampled below 96 kHz) and sample peak,
+and a short-term loudness curve (a sparkline; `detail="full"` adds the curve, at most 600 points,
+and every flagged range as JSON). Flags, with times in file seconds: **clipping** (true peak above
+-1 dBTP), **level jumps** (short-term loudness moving more than 6 LU within 400 ms, with the 3 s
+before and after; not where the quieter side is below -50 LUFS) and the **whole mix off target**
+(more than 1 LU from `target_lufs`). With `voice_path` and `music_path` (two stems of the same
+range, e.g. the dialogue and music roles exported separately) it reports the gap in LU wherever
+the voice speaks (its momentary loudness within 15 LU of its integrated loudness), each stem
+measured over the speech in the 3 s around that moment, with the minimum, the median and the
+ranges where the music comes within `min_voice_gap_lu` (default 10) of the voice.
+
+Given a file it reads that file only and never talks to Final Cut Pro. With `from_timeline=True`
+it measures the open timeline instead: `start_seconds` / `end_seconds` are timeline seconds
+(default the whole project), rendered with `export_range`'s pipeline to a temporary WAV that is
+removed afterwards; times in the answer count from `start_seconds`. Live, the fixture project's
+-33 dBFS tone bed read -33.0 LUFS through FCP's render. For stems, export by roles and measure the
+files. The measurement runs in SpliceKit's `loudness` helper
+(`helpers/loudness.swift`, built by `make tools` into `build/loudness`; `make deploy` copies it to
+`~/Applications/SpliceKit/tools`). The server looks in `$SPLICEKIT_TOOLS_DIR` first, then
+`build/`, `~/Applications/SpliceKit/tools` and `~/Library/Application Support/SpliceKit/tools`.
+A mono file is one channel, as BS.1770 and ffmpeg's `ebur128` read it (3 LU below the same
+signal on both channels of a stereo file). The 1 kHz EBU Tech 3341 tones read -23.0 and
+-33.0 LUFS, and the results agree with ffmpeg's `ebur128` within 0.3 LU (`tests/test_loudness.py`).
+Read-only.
 
 ---
 
@@ -324,6 +421,58 @@ attached to. With neither `before` nor `after`, the clips go to the end. One cal
 reverts the whole group. Every transition on the primary storyline is removed by the move; the
 answer says how many, and undo brings them back. Undo with `history_action("undo")`.
 
+### Roll, slip and slide by an exact amount
+```
+roll_edit("obj_12", edge="end", delta_seconds=0.5, dry_run=True)  # plan: both clips, media handles, FCP's limit
+roll_edit("obj_12", edge="end", to_seconds=8.0)          # the edit after clip 12 moves to 8.0s
+slip_clip("obj_12", delta_seconds=1.0)                   # same place and length, 1s later in the source
+slide_clip("obj_12", delta_seconds=-0.5)                 # clip moves 0.5s earlier between its neighbours
+```
+These use Final Cut Pro's own Roll, Slip and Slide trims (the Trim tool), checked first against
+FCP's own limit:
+- **Roll** moves the edit point between a clip and its neighbour (`"end"` is the edit with the
+  next clip, `"start"` the edit with the previous one). One clip gets longer by exactly what
+  the other loses; nothing else moves.
+- **Slip** keeps the clip's place and length and moves its start and end in the source media
+  (+ shows later media). No other storyline clip moves; clips connected to it stay on the same
+  frames of its media, so they move by -delta on the timeline.
+- **Slide** moves a primary-storyline clip between its neighbours: the previous clip's end
+  and the next clip's start adjust, and the project length is unchanged.
+
+A move the media cannot cover is refused with nothing changed. The error gives each clip's
+media handles (head and tail seconds) and what FCP allows. A transition on the edit point,
+or a missing neighbour, is refused too. Amounts are snapped to whole frames. Each call is
+one undo step ("Roll", "Slip" or "Slide"), or joins an open `begin_edit` group.
+
+### Freeze frame and speed ramp by handle
+```
+freeze_frame(handle="obj_12", at_seconds=14.0, duration_seconds=1.5)   # hold the frame at 14.0s for 1.5s
+freeze_frame(at_seconds=14.0, dry_run=True)                              # the spine clip at 14.0s; check only
+speed_ramp("obj_12", from_rate=1.0, to_rate=0.25, steps=4, dry_run=True) # 100%, 75%, 50%, 25%
+speed_ramp("obj_12", from_rate=0.5, to_rate=2.0)                         # 5 steps, ripple on
+direct_timeline_action(action="retimeReverse", handles=["obj_12"])       # reverse, by handle
+```
+`freeze_frame` inserts FCP's freeze frame at the exact frame and then trims it to
+`duration_seconds`; it returns the freeze frame's handle. The freeze replaces the held frame,
+so later clips ripple by `duration_seconds` minus one frame. `speed_ramp` splits the clip's
+content into `steps` equal parts, each at a constant speed. The speeds step evenly from
+`from_rate` to `to_rate` (1.0 = 100%, range 0.02-20), with FCP's speed transitions between
+them. The clip must be at one constant speed first. For a ramp to or from a stop, use
+`direct_timeline_action("retimeSpeedRamp", to_zero=True)`. Each call is one undo step.
+
+### Compound clips and multicam angles by handle
+```
+create_compound_clip(["obj_4", "obj_5", "obj_6"], name="Intro")  # one compound clip in their place
+list_multicam_angles("obj_8")                                     # angles: number, angle ID, name; active ones
+set_multicam_angle("obj_8", angle="Cam B")                        # whole clip to Cam B (video + audio)
+set_multicam_angle("obj_8", angle=2, at_seconds=31.0, audio=False) # cut at 31s, switch video only after it
+```
+- `create_compound_clip` replaces the clips, and the clips connected to them, with one
+  compound clip. It returns the new clip's handle and name. Gaps alone are refused.
+- `set_multicam_angle` takes an angle's name, its angle ID or its 1-based number. With
+  `at_seconds` it is FCP's Cut and Switch: the clip is cut there, and the part after the
+  cut switches. It reads the active angles back to confirm the switch.
+
 ### Add a source clip, or a range of it, to the timeline
 ```
 browser_list_clips()                                                       # name, event, handle, isProject
@@ -360,14 +509,47 @@ The edit is a single paste, so `history_action("undo")` removes it in one step.
 
 - `open_project(name, event="")` — open a project by name (an exact name beats a longer one
   that contains it).
+- `rename_project(name, new_name, event="")` — rename a project, one undo step; refuses a name
+  another project in its event already has.
+- `rename_clip(handle, new_name)` — rename a timeline or browser clip by handle, one undo step
+  (the media file keeps its name).
 - `get_active_libraries()` — the libraries open in FCP.
 - `is_library_updating()` — whether any library is being updated or saved.
 - `browser_list_clips(event="")` — what is in the browser: name, event, duration, handle,
-  and whether each row is a project.
+  and whether each row is a project; for clips also `keywords`, `keywordRanges`, `rating`
+  (favorite / reject / partly ... / mixed / none), `ratingRanges` and `notes`.
+
+### Keywords, ratings and notes
+
+By a browser clip's handle (`browser_list_clips`), no selection needed. Ranges are seconds
+from the clip's first frame; leave them out for the whole clip. Each change is one undo step.
+
+```
+add_keywords("obj_5", ["interview", "Ada"])                      # the whole clip
+add_keywords("obj_5", ["good take"], start_seconds=12, end_seconds=31)
+set_rating("obj_5", "favorite", start_seconds=12, end_seconds=31)
+set_rating("obj_7", "reject")
+set_clip_notes("obj_5", "Best answer at 0:14")
+browser_search(keywords=["interview"], rating="favorite", min_duration=5)
+remove_keywords("obj_5", ["Ada"])                                # or no keywords: all of them
+```
+
+- `add_keywords(handle, keywords, start_seconds=None, end_seconds=None, dry_run=False)` —
+  keyword ranges, as the Keyword Editor adds them; a new keyword becomes a Keyword Collection.
+- `remove_keywords(handle, keywords=[], start_seconds=None, end_seconds=None, dry_run=False)` —
+  the named keywords, or every keyword on the clip when none are named.
+- `set_rating(handle, rating="favorite" | "reject" | "none", start_seconds=None,
+  end_seconds=None, dry_run=False)` — Favorite, Reject or Unrate a clip or a range of it.
+- `set_clip_notes(handle, notes, dry_run=False)` — the clip's Notes; an empty string clears them.
+- `browser_search(text="", keywords=[], rating="", min_duration=None, max_duration=None,
+  event="")` — source clips whose name, notes or keywords contain `text`, that carry all of
+  `keywords`, with that rating (favorite, reject, none, hide_rejected), and within the length
+  limits. Read-only.
 
 ### Put a clip into a library, and take one back out
 ```
 import_media(path="/path/to/clip.mov", event="My Event")   # add footage to an event
+import_media(path="/path/to/clip.mov", media="link")       # leave the file where it is (default copies it in)
 remove_browser_clip(name="clip", event="My Event")         # the exact inverse; file on disk untouched
 remove_browser_clip(name="Old Cut", include_projects=True) # a project is a whole timeline: opt in
 remove_browser_clip(name="clip", dry_run=True)             # see what would go first
@@ -480,6 +662,45 @@ set_title_parameters("obj_9", text="Grace Hopper", font="Futura", bold=True, siz
   parameter is left alone. One undo step, "Set Title Text" or "Edit Title" (or part of an
   open `begin_edit` group); undo, redo and undo again restore words, style and settings.
 
+### Color grading and format by handle
+
+By a timeline clip's handle (`get_timeline_clips`), no selection needed. The color tools add
+Final Cut Pro's own effect to the clip when it has none, and adding plus setting is one undo
+step; values left out keep what the clip has, and a keyframed value is refused. Each answer
+reads the values back from Final Cut Pro.
+
+```
+set_color_wheels("obj_12", shadows={"hue": 210, "amount": 0.15},
+                 highlights={"hue": 40, "amount": 0.1}, temperature=5600, saturation=0.1)
+set_color_curves("obj_12", luma=[[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]])
+apply_lut("obj_12", "/path/to/SLog3-to-709.cube", input_space="Rec. 709")
+set_project_format(1080, 1920)                  # vertical HD; frame_rate only while empty
+set_spatial_conform("obj_12", "fill")            # fill the new frame, crop the sides
+get_project_format()
+```
+
+- `set_color_wheels(handle, master, shadows, midtones, highlights, temperature, tint, hue,
+  saturation, dry_run)` — each wheel takes `{"hue": degrees, "amount": 0-1, "saturation":
+  -1..1, "brightness": -1..1}` (hue is the puck's direction, amount how far it is pushed,
+  0 = no cast; saturation and brightness 0 = unchanged). `temperature` Kelvin 2500-10000
+  (5000 neutral), `tint` -50..50, `hue` the global rotation in degrees, `saturation` a
+  shortcut for the master wheel's.
+- `set_color_curves(handle, luma, red, green, blue, dry_run)` — each curve as `[[x, y], ...]`
+  0-1 with x increasing; (0, 0) and (1, 1) are added when no point is at x = 0 or 1. A curve
+  you pass replaces that curve's points.
+- `apply_lut(handle, lut_path, input_space="", output_space="", dry_run=False)` — the Custom
+  LUT effect with that file. FCP reads LUTs from ~/Library/Application Support/ProApps/Custom
+  LUTs, so a file elsewhere is copied there first (the copy stays after an undo).
+  `input_space` / `output_space` pick the Convert menus by option text; a name the menu lacks
+  is refused with the options before anything changes (no effect added, no file copied).
+- `set_spatial_conform(handle, mode="fit" | "fill" | "none", dry_run=False)` — Video inspector
+  > Spatial Conform > Type.
+- `get_project_format()` — the open project's width, height, orientation, frame rate, color
+  space, render format, audio rate, and whether it is empty.
+- `set_project_format(width, height, frame_rate=None, dry_run=False)` — the open project's
+  resolution, e.g. 1080x1920 vertical; even pixel counts. A different frame rate is refused
+  once the project has clips (Final Cut Pro's rule). One undo step.
+
 ### Inspector properties
 ```
 get_inspector_properties()                    # read all properties of selected clip
@@ -489,6 +710,24 @@ set_inspector_property("opacity", 0.5)        # set opacity to 50%
 set_inspector_property("volume", -6.0)        # set audio volume
 set_inspector_property("positionX", 100.0)    # move clip position
 ```
+
+### Keyframes on a clip by handle
+```
+set_keyframes("obj_12", "scale", [{"time": 10, "value": 100},
+                                  {"time": 12, "value": 120, "interpolation": "smooth"}])   # push-in, 100% -> 120% over 2 s
+set_keyframes("obj_12", "opacity", [{"time": 10, "value": 0}, {"time": 10.5, "value": 100}], dry_run=True)
+get_keyframes("obj_12")                       # every keyframed property: time, value, interpolation
+get_keyframes("obj_12", "volume")             # one property
+clear_keyframes("obj_12", "scale")            # or "all"
+```
+No selection or playhead move; one undo step each ("Keyframe <property>", "Clear <property>
+Keyframes"). Times are timeline seconds (as `get_timeline_clips` gives them), snapped to the
+project's frames and refused outside the clip. Values are in the inspector's units: positionX /
+positionY / anchorX / anchorY in pixels, scale / scaleX / scaleY and opacity in percent, rotation
+in degrees, cropLeft / cropRight / cropTop / cropBottom as the Crop section shows them, volume in
+dB. Interpolation is the move that leaves a keyframe: linear (default), smooth, ease_in,
+ease_out, or hold (a second keyframe one frame before the next). `replace=True` (default)
+removes the property's keyframes first.
 
 ### Transitions
 ```
@@ -537,7 +776,8 @@ is trimmed.
 
 `get_audio_levels` (above, under [Reading the timeline](#reading-the-timeline)) measures
 levels; these tools change them. `direct_timeline_action` changeAudioVolume /
-applyAudioFadesDirect work on the selected clip.
+applyAudioFadesDirect work on the selected clip; the tools under
+[A clip's audio by handle](#a-clips-audio-by-handle) work on any clip by handle.
 
 - `mixer_get_state()` — every clip overlapping the playhead with its volume and
   volumeChannelHandle (SpliceKit's Audio Mixer).
@@ -557,6 +797,30 @@ applyAudioFadesDirect work on the selected clip.
 - `mixer_set_bus_effect_enabled(effect_index, enabled=True, role="")` — enable or disable a
   bus effect.
 - `mixer_remove_bus_effect(effect_index, role="")` — remove a bus effect.
+
+### A clip's audio by handle
+
+No selection or playhead move; each call is one undo step, and `dry_run=True` reports
+without changing anything.
+
+- `set_clip_volume(handle, db, dry_run=False)` — one flat level in dB (-96 = silent, at most
+  +12); the clip's volume keyframes are removed. Undo name "Set Volume".
+- `set_audio_fades(handle, fade_in_seconds=None, fade_out_seconds=None, dry_run=False)` — the
+  fade handles at the ends of the clip's audio, as Modify > Adjust Audio Fades sets them; 0
+  removes a fade, a fade left out is kept. Undo name "Audio Fades".
+- `duck_audio(target_handles=None, target_role="music", under="dialogue", amount_db=-12,
+  fade_seconds=0.3, padding_seconds=0.15, under_handles=None, source="auto",
+  threshold_db=-40, min_gap_seconds=0.5, speech_ranges=None, dry_run=False)` — lowers the
+  target clips (by handle, or every clip whose audio role starts with `target_role`) while the
+  `under` clips speak, with volume keyframes: ramp down, hold, ramp back up. Speech comes from
+  `speech_ranges`, else the timeline transcript when it is ready, else the speech clips' audio
+  levels. Each clip is lowered from its own level, existing volume keyframes inside a duck
+  included. Undo name "Duck Audio".
+- `set_audio_enhancements(handle, loudness=None, loudness_uniformity=None, noise_removal=None,
+  voice_isolation=None, hum_removal=None, dry_run=False)` — the Audio inspector's Audio
+  Enhancements: each cleanup a percent 0-100, true / "on" or "off"; hum removal "off", "50Hz"
+  or "60Hz". With nothing to change it reports the current settings. Undo name "Audio
+  Enhancements".
 
 ---
 
@@ -587,10 +851,15 @@ open_transcript(file_url="/path/to/video.mp4") # transcribe a specific file (a p
 open_transcript(force_retranscribe=True)       # discard cache and re-transcribe (stops a run in progress)
 open_transcript(primary_storyline_only=True)   # leave connected clips (B-roll, music) out; remembered
 open_transcript(show=True)                     # also open the Transcript Editor (it stays closed otherwise)
+open_transcript(wait=True)                     # return when it is ready (timeout_seconds=600), no polling
+open_transcript(alignment="none")              # keep the engine's word times (default "refine": snapped to the audio)
+open_transcript(verbatim=True)                 # word for word: keep um/uh, repeats, restarts (Whisper, Parakeet)
 get_transcript()                               # first 1000 words + silences; status, skipped clips, progress
 get_transcript(start_seconds=60, end_seconds=120, fields="text,startTime,endTime", words_only=True)
 get_transcript(offset=1000)                    # next page (the answer says where the next page starts)
+get_transcript(path="~/t.json")                # every word to a file (JSON for .json, else text); short answer
 delete_transcript_words(start_index=5, count=3) # delete words 5-7 (removes video segment)
+delete_transcript_words(start_index=5, count=3, pad_ms=40, snap="silence")  # cut in the pause, 40 ms clear of the neighbours
 move_transcript_words(start_index=10, count=2, dest_index=3) # reorder clips
 search_transcript("hello")                     # search for text in transcript
 search_transcript("pauses")                    # find all silences/pauses
@@ -600,6 +869,23 @@ set_transcript_speaker(start_index=0, count=50, speaker="Host")  # label speaker
 set_silence_threshold(threshold=0.5)           # recompute silences immediately (no re-transcription)
 close_transcript()                             # close the Transcript Editor
 ```
+
+Word edges are refined after every engine by default (`alignment="refine"`): the `word-aligner`
+helper (no speech model, nothing downloaded) moves each word's start and end onto where the voice
+starts and stops in the audio (up to 0.35 s earlier than the engine's time, or later by up to the
+word's length) and never across a neighbour or a pause, with a 20 ms guard so a cut at the edge
+never clips a consonant. Whisper's own edges were measured 373 ms off at the median (it folds
+each pause into the next word); refined, 28 ms. It also reports voice that no word covers (over 0.25 s: a restart or
+word the engine dropped); `get_transcript` lists each as a warning, "voice with no words at
+12.3–12.9 s — a restart or word may be missing", together with how many words moved.
+`alignment="none"` keeps the engine's times. `verbatim=True` decodes Whisper a second time, prompted
+with disfluent text, and puts those words on the first pass's times (about twice as long); it
+makes Parakeet keep its raw tokens, so "um", repeats and
+restarts stay in the transcript instead of being tidied away. Asking for a setting the current
+transcript was not made with transcribes again. `delete_transcript_words` takes `pad_ms` (keep at
+least that much audio next to the words kept on each side; 0, the default, cuts exactly at the
+word edges as before) and `snap="silence"` (move each cut to the quietest point of the pause,
+within ±`pad_ms` or ±150 ms, never into a kept word); its answer's `cut` gives the times used.
 
 Clips that cannot be transcribed are skipped and listed by `get_transcript` with the reason instead
 of failing the run: no audio track (screen recordings), volume at or below -60 dB (a muted connected
@@ -852,7 +1138,30 @@ For each clip, SpliceKit:
 2. Sets the in/out range (mark in/out) to the clip boundaries
 3. Queues the export; the files appear in the folder as FCP renders them
 
-Set your default share destination in FCP first (File > Share > Add Destination).
+It shares to your default share destination (File > Share > Add Destination), set to
+save only while the batch is queued. The playhead is put back afterwards. The answer
+names a job: `export_status("export-1")` reports when every file is written.
+
+### Render a range of the timeline to a file (hear and see your own edit)
+```
+export_range(12.0, 18.0)                                # WAV of what the timeline plays there
+export_range(12.0, 18.0, kind="video", path="/tmp/review/cut.mov")   # H.264 + AAC movie
+export_range(0, 60, kind="both", wait_seconds=0)        # return at once with the job id
+export_status("export-2")                               # state, %, each file's size and length
+export_status()                                         # every export since FCP started
+```
+
+The same Share > Export File pipeline as File > Share, with no window: every effect,
+title, volume change and the mix are applied. `kind="audio"` writes a 48 kHz stereo WAV,
+`kind="video"` an H.264 movie with AAC audio at the project's size. The range is snapped
+to frames and the file is exactly that long (FCP's out mark includes the frame under it,
+so SpliceKit marks one frame before the end). The playhead is put back and the marked
+range cleared. Your own Share destinations are not changed (it shares to a copy of Export
+File), no file is opened or revealed when it is done, and an existing file is never
+overwritten (`name 2`). `path` is a folder (ending in `/`, or existing) or a file whose
+extension is replaced by the format's own; empty means a `SpliceKit Exports` folder in
+the temporary directory. Opening or revealing a file is suppressed only inside a folder
+an export is writing to, while it runs and for a minute after.
 
 ---
 
@@ -913,9 +1222,13 @@ tool: Final Cut Pro's own renderer draws it, wherever the window is.
 ```
 capture_viewer()                     # screenshot viewer to /tmp/splicekit_viewer.png
 capture_viewer(path="/tmp/check.png") # screenshot to custom path
+capture_viewer(wait_seconds=0)       # don't wait for the playhead's frame (default waits up to 5 s)
 capture_timeline()                   # screenshot timeline to /tmp/splicekit_timeline.png
 capture_timeline(path="/tmp/tl.png") # screenshot to custom path
 ```
+`capture_viewer` first waits until the Viewer has drawn the frame at the playhead (it redraws a
+moment after a seek, seconds when FCP is in the background), so it is safe straight after
+`seek_to_time()`; the answer names the frame it shows, or warns that it may be stale.
 `capture_viewer`, `capture_timeline` and `capture_inspector` also return the image inline as MCP image
 content (`return_image=False` to skip), so any MCP client can look at it without reading the PNG.
 For one clip, `get_clip_info()` returns a frame of its source media file and `capture_clip_frame()` the

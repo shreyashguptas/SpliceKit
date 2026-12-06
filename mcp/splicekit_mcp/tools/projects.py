@@ -1,4 +1,5 @@
-"""Tools: share, create project / event / library, open project, dual timeline."""
+"""Tools: share, create project / event / library, open and rename projects, rename clips,
+dual timeline."""
 
 from ..registry import DESTRUCTIVE, LOCAL, LOCAL_IDEMPOTENT, READ, splicekit_tool
 from ..bridge import _call_or_error
@@ -115,6 +116,41 @@ def open_project(name: str, event: str = "") -> str:
     if event:
         params["event"] = event
     return _call_or_error("project.open", **params)
+
+
+@splicekit_tool("rename_project", LOCAL_IDEMPOTENT)
+def rename_project(name: str, new_name: str, event: str = "") -> str:
+    """Rename a project, the way renaming it in the browser does: one undo step
+    ("Rename Project"), so history_action("undo") puts the old name back.
+
+    Args:
+        name: the project's current name, found as open_project finds it (case-insensitive;
+              an exact name wins over a longer one that contains it).
+        new_name: the new name. Not blank, no "/" or ":". Refused when another project in
+              the same event already has it (the answer says which event).
+        event: optional event name filter, to pick between projects with similar names.
+
+    Returns the old and new name, the event and the library. Renaming to the current name
+    changes nothing (changed=false). Use rename_clip() for clips.
+    """
+    params = {"name": name, "newName": new_name}
+    if event:
+        params["event"] = event
+    return _call_or_error("project.rename", **params)
+
+
+@splicekit_tool("rename_clip", LOCAL_IDEMPOTENT)
+def rename_clip(handle: str, new_name: str) -> str:
+    """Rename a clip on the timeline or in the browser, by handle, as one undo step
+    ("Rename Clip"). The name is FCP's clip name (the Info inspector's Name); the media file
+    on disk keeps its name.
+
+    Args:
+        handle: from get_timeline_clips() or browser_list_clips(). A project's handle is
+                refused: use rename_project().
+        new_name: the new name. Not blank, no "/" or ":".
+    """
+    return _call_or_error("clip.rename", handle=handle, newName=new_name)
 
 
 # ============================================================

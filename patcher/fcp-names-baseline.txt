@@ -71,6 +71,7 @@ other Error:
 other Errors
 other FAILED
 called FFAddEffectCommand
+other FFAnchoredAngle
 called FFAnchoredCaption
 called FFAnchoredCollection
 called FFAnchoredCollectionImageCreation
@@ -153,6 +154,7 @@ called FFTranscriptionCoordinator
 other FFTransitionAutoTrimmedDefaultButtonText
 other FFTransitionAutoTrimmedMessageText
 other FFTransportLongPressButton
+called FFUndoManager
 other FFVAMLSaveTranscription
 called FFXMLExportOptions
 called FFXMLImportOptions
@@ -261,6 +263,7 @@ other Regular
 other Remove
 other Removed
 other Rename
+other Roll
 other SHELL
 other Save
 other Scope:
@@ -269,12 +272,15 @@ other Sequence
 other Shadow
 other Sheet
 other Size
+other Slide
+other Slip
 other Sound
 other Source
 other Still
 other Storyline
 other StrokeColor
 other Style
+other SwiftUI
 other TLKDebugErrorsAndWarnings
 other TLKDebugLayoutConstraints
 other TLKDisableItemContents
@@ -385,6 +391,7 @@ called _newAttributedString:forField:
 called _newSelectedItemsForAddEffectOperationForEffectClass:
 called _nudgeAnchorObjectWithDelta:
 called _nudgeSpineObjectWithDelta:
+called _operationCreateCompoundClip:container:clipName:createFlags:error:
 called _playWithRate:
 other _playhead
 other _playheadLayer
@@ -416,6 +423,7 @@ called _updateMixdownRoleGroup
 called _validateEffectsDrop:onItem:atIndex:
 other abandoned
 called absoluteString
+other accessoryText
 called accountStatusWithCompletionHandler:
 called action
 called actionAddKeywordsWithNames:forRange:animationHint:error:
@@ -431,6 +439,7 @@ called actionBegin:
 called actionBegin:animationHint:deferUpdates:
 called actionBeginEditing
 called actionBreakApartClipItems:error:
+called actionCanFreezeItem:atTime:forContainer:
 called actionChangeAudioVolume:byAmount:overRange:isRelative:error:
 called actionChangeMarkerDisplayName:marker:error:
 called actionChangeMarkerTypeToChapter:error:
@@ -456,6 +465,7 @@ called actionEndEditing:error:
 other actionExtendEditToPlayhead
 called actionExtendOverNextClip:error:
 called actionFinalizePickFromVariant:rootItem:error:
+called actionInsertFreezeFrameAtTime:rootItem:toItems:endTime:error:
 called actionLiftAnchoredEdits:rootItem:error:
 called actionMarkMarkerAsCompleted:marker:error:
 called actionMoveLibraryItemToTrash:actionName:error:
@@ -472,6 +482,7 @@ called actionRetimeInstantReplayPreset:range:rate:allowVariableSpeedRetiming:add
 called actionRetimeJumpCutPreset:framesToJump:allowVariableSpeedRetiming:error:
 called actionRetimeReverseClipPreset:error:
 called actionRetimeRewindPreset:rewindSpeed:allowVariableSpeedRetiming:objectsAndNewRanges:error:
+called actionRetimeSetRatePreset:rate:ripple:allowVariableSpeedRetiming:objectsAndNewRanges:error:
 called actionRetimeSpeedRampPreset:startComponentTime:endComponentTime:toZero:fromZero:error:
 other actionRetimeTurnOnFloorFrameSampling:
 other actionRetimeTurnOnFrameBlending:
@@ -482,6 +493,7 @@ other actionRetimeTurnOnOpticalFlowHigh:
 other actionRetimeTurnOnOpticalFlowMedium:
 called actionSetBackgroundMusic:isBackgroundMusic:error:
 called actionSetEdits:constantRetiming:ripple:error:
+called actionSwitchMultiAngles:rootItem:atTime:audioAngle:videoAngle:createBlade:showOnlyObject:playing:toggleAngle:error:
 called actionToggleEnabled:error:
 called actionTrimDuration:forEdits:isDelta:error:
 other actionTrimEdgeAtPlayhead:
@@ -551,6 +563,7 @@ called adjustVolumeByAmount:isRelative:actionName:
 other adjustVolumeRelative:
 other aiff
 other alert
+other alertStyle
 other alignAudioToVideo
 other alignAudioToVideo:
 other alignToMusicMarkers
@@ -578,7 +591,10 @@ called anchoredItems
 called anchoredLane
 called anchoredObject
 other angle
+other angleCount
 other angleEditor
+other angleID
+other angles
 other animation
 other animationDuration
 called appController
@@ -604,6 +620,8 @@ called assets
 called attributedString
 other attributes
 other audio
+other audioAngleName
+other audioAngles
 other audioChannelCount
 other audioChannels
 called audioClippedRange
@@ -634,6 +652,7 @@ other avEditModeAudio:
 other avEditModeBoth:
 other avEditModeVideo:
 other available
+other availableMultiAngleObjects
 other avc1
 other background
 other backgroundColor
@@ -652,7 +671,6 @@ other beats
 called beginDataAccess:
 called beginEditing
 called beginSkimming
-other bezelStyle
 other binary
 other blade
 called blade:
@@ -680,9 +698,11 @@ other bytes
 other cacheKey
 other camera
 called canAlignToMusicMarkers
+called canBeRetimed
 called canBlade:
 called canBreakApartClipItems
 called canCreateCompoundClip
+called canCreateCompoundClip:spine:
 called canDetectBeats
 called canDuplicateCaptions
 called canFreezeFrame:
@@ -706,6 +726,7 @@ other center
 called changeColor:
 called changeRole:
 other changed
+other changes
 other channel
 other channelCount
 called channelFolder
@@ -733,10 +754,12 @@ called clearUserDefaults:
 other clicked
 called clickedItem
 other clip
+called clip:
 other clipCount
 other clipDescription
 other clipDuration
 other clipName
+other clipRange
 called clipRef
 called clipViewBoundsChanged:
 called clippedRange
@@ -760,6 +783,7 @@ other collection
 other color
 other colorEffects
 called colorSchemeForRolesOfObject:
+other columns
 other comment
 called committedPlayheadTime
 other compact
@@ -777,6 +801,7 @@ other connect
 called connectAdjustmentClip:
 other connected
 other consolidateFiles:
+called constrainTrimEdit:endEdits:edgeType:byDelta:trimCommand:temporalResolutionMode:error:
 called constrainWidth:
 other contained
 called containedItems
@@ -784,6 +809,8 @@ called container
 called containerIdentifier
 called containerObject
 called containerToLocalTime:container:
+called containerToLocalTimeRange:container:
+called containersForEdits:editsStartTime:excludeStorylines:
 called containsXML
 called contentsOfDirectoryAtPath:error:
 called context
@@ -812,6 +839,7 @@ other createEvent
 other createMultiAngleClip:
 other createProject
 other created
+other critical
 other crop
 called cropEffect
 other ctrl
@@ -879,7 +907,7 @@ other dialogue
 other direction
 other director
 other directoryPath
-called directoryURL
+other directoryURL
 other disable
 called disableFilmstripLayerUpdates
 other disabled
@@ -936,6 +964,7 @@ called effectType
 called effectTypeForEffectID:
 other effectiveRange
 called effectiveRangeOfObject:
+called effectiveRangeOfObjectIncludingTransitions:
 called effects
 other elapsedSeconds
 other element
@@ -1086,6 +1115,7 @@ called hasTimingMetadata
 other hasTopLevelMixBussScopingWindow
 other hasTopLevelScopingWindow
 called hasVideo
+other head
 other header
 other height
 other hevc
@@ -1102,6 +1132,7 @@ called identifier
 other idle
 other image
 other imageCount
+other imagePath
 other images
 called implementation
 other import
@@ -1118,6 +1149,8 @@ other include
 other index
 other info
 called informContainedItemsAddedRemovedOrPlayEnableChanged:
+other informational
+other informativeText
 called init
 called initForPasteboard:
 called initWithCGImage:options:
@@ -1162,6 +1195,7 @@ other intro
 other invalid
 called is360Viewer
 called isAncestorOfModule:
+called isAngle
 other isAudioComponentSource
 called isAudioOnly
 called isAvailable
@@ -1175,13 +1209,14 @@ called isCompoundClip
 called isConnectedStoryline
 called isConstantArtisticRetime
 called isConsumerUI
+other isDefault
 other isDefaultAudioEffectStack
 other isDone
 called isDownloadRequiredForEffectID:
-called isEditable
 called isEnabled
 called isFlexMusicObject
-other isGap
+called isFreezeFrame
+called isGap
 called isHidden
 called isKeyWindow
 called isKindOfClass:
@@ -1197,7 +1232,7 @@ called isRetimed
 called isRunningSubscriptionApp
 called isSPVEnabled
 other isSheet
-other isSpine
+called isSpine
 called isSubcategoryAll
 called isSubcategoryNew
 called isSubmoduleHidden:
@@ -1206,7 +1241,7 @@ other isTitle
 other isTodo
 called isToolSkimming
 called isTracking
-other isTransition
+called isTransition
 called isValid
 called isVisible
 other issues
@@ -1265,6 +1300,7 @@ other load
 called loadEditorForSequence:
 other loaded
 called localAudioEffects
+called localToContainerTime:container:
 called localizedCaseInsensitiveCompare:
 called localizedDescription
 called locationRangeForTime:
@@ -1311,6 +1347,7 @@ other merge
 other mergeClips:
 other mergeEvents:
 other message
+other messageText
 called metadata
 other metadataArray
 called meterAudioLevelsForRole:channels:peakValues:loudnessValues:
@@ -1342,7 +1379,6 @@ called mutableCopy
 other mute
 other muted
 called name
-called nameFieldStringValue
 other native
 other natural
 called naturalDuration
@@ -1368,6 +1404,7 @@ other next
 other nextColorEffect:
 other nextEdit
 other nextEdit:
+other nextItem:
 other nextKeyframe
 other nextKeyframe:
 other nextMarker
@@ -1421,8 +1458,10 @@ other operationAddTransitionsToObjectsOnSpineObject:spineObjectsToAddTransition:
 other operationAddTransitionsToObjectsOnSpineObject:spineObjectsToAddTransition:before:after:spineTransitionClipsCreated:effects:transitionDuration:transitionOverlapType:spareTransition:reportErrors:askedRetry:error:
 called operationBegin
 other operationCount
+called operationCreateCompoundClip:container:createFlags:error:
 called operationEnd
 called operationRemoveEffectAtIndex:error:
+called operationResolveLaneConflictsInContainer:excludedItems:error:
 called operationTrimDuration:forEdits:isDelta:error:
 other operationTrimEdit:endEdits:edgeType:byDelta:trimCommand:trimFlags:temporalResolutionMode:animationHint:error:
 other optimized
@@ -1438,10 +1477,12 @@ other original
 other originalMedia
 called originalMediaRep
 called originalMediaURL
+other outline
+called outlineView:objectValueForTableColumn:byItem:
+called outlineView:viewForTableColumn:item:
 other output
 called outputVolume
 other overlay
-other overlays
 called overrideConnectionsModeOn
 other overwrite
 called overwriteWithSelectedMedia:
@@ -1541,9 +1582,12 @@ other present
 other preset
 called presetChanged:
 other presetID
+other pressed
+other previous
 other previousColorEffect:
 other previousEdit
 other previousEdit:
+other previousItem:
 other previousKeyframe
 other previousKeyframe:
 other previousMarker
@@ -1638,6 +1682,7 @@ other request
 called requestAuthorization:
 called requestImageWithOptions:completionBlock:
 other requested
+other requestedDuration
 other resetPucksOnCurrentBoard:
 other resolveLaneConflicts
 other resolveOverlaps:
@@ -1691,6 +1736,7 @@ other retimeTurnOnOpticalFlowMedium
 other retimeTurnOnOpticalFlowMedium:
 other retimeTurnOnSmoothTransition:
 other retimed
+other returnCode
 other revealAncestor:
 other revealInFinder
 other revealInFinder:
@@ -1710,6 +1756,7 @@ other roleIdentifier
 other roleUID
 called roleUIDsForDisabledAVRolesOfType:
 other roles
+other roll
 other rootChannel
 called rootItem
 called rootModule
@@ -1717,6 +1764,8 @@ other rootName
 other rootObject
 other rotation
 called rotationChannel3D
+other rowCount
+other rows
 called runLowOverHeadForTime:
 called runModal
 other runState
@@ -1741,6 +1790,7 @@ other secondary
 other seconds
 other section
 other sections
+other secure
 other segment
 other segmentCount
 other segmentIndex
@@ -1843,7 +1893,6 @@ called setSelectionStart:
 called setSidebarHidden:
 called setSoloedObjects:
 called setState:
-called setStringValue:
 called setSuspendLayerUpdatesForAnchoredClips:
 called setTarget:
 called setTargetPlayer:
@@ -1891,6 +1940,7 @@ other showVectorscope:
 other showWaveform:
 called showWindowControllerForEffect:context:
 other showsStateBy
+other showsSuppressionButton
 other signal
 other size
 called skimmingItem
@@ -1902,6 +1952,8 @@ other slices
 other slide
 called sliderChanged:
 other sliderValue
+other sliders
+other slip
 called snappingCalc:didSnapClips:atTime:withAligment:guideTypes:
 other snapshot
 other snapshotProject:
@@ -1976,6 +2028,7 @@ other success
 other summary
 other supermodule
 called supportsBeatGrid
+other suppressionTitle
 called suspendLayerUpdatesForAnchoredClips
 other suspended
 other swizzle
@@ -1984,7 +2037,11 @@ called syncChannelStateForXMLExport
 other synchronize
 other system
 other table
+called tableView:objectValueForTableColumn:row:
+called tableView:viewForTableColumn:row:
+other tables
 other tags
+other tail
 other target
 other targetClass
 other targetCount
@@ -2018,6 +2075,7 @@ other timeline
 called timelineContext
 called timelineIndex
 called timelineModule
+other timelineRange
 called timelineView
 other times
 other timescale
@@ -2061,6 +2119,7 @@ other toggleTimelineIndex:
 other toggleTrackingEditor:
 other toggleVideoScopes:
 other toggleVoiceoverRecordView:
+other token
 other tool
 called toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:
 other topChannel
@@ -2101,11 +2160,11 @@ other uniqueID
 other uniqueIdentifier
 other unknown
 other unload
+other unreadable
 other unresolved
 other unset
 called unsignedIntegerValue
 other unsupported
-other untitled
 called updateFilter
 other updateObjects
 called updatePanelFrameAnimated:
@@ -2130,6 +2189,8 @@ other version
 other verticalZoomToFit
 other verticalZoomToFit:
 other video
+other videoAngle
+other videoAngleName
 other videoCodec
 called videoEffects
 other videoFrameRate

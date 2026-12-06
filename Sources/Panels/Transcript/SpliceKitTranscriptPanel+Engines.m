@@ -434,8 +434,11 @@ static NSString *SpliceKitSpeechAuthStatusName(NSInteger status) {
 
         SpliceKit_log(@"[Transcript] Extracted %lu words from FCP native transcription", (unsigned long)totalWords);
 
-        // Finalize on main thread
-        dispatch_async(dispatch_get_main_queue(), ^{
+        // Refine the word edges from the audio (unless alignment is "none"), then finalize
+        // on the main thread.
+        NSMutableArray<NSDictionary *> *runClips = [NSMutableArray array];
+        for (NSArray<NSDictionary *> *infos in clipInfosByPath.allValues) [runClips addObjectsFromArray:infos];
+        [self refineWordEdgesForClips:runClips then:^{
             @synchronized (self.mutableWords) {
                 [self.mutableWords sortUsingComparator:^NSComparisonResult(SpliceKitTranscriptWord *a, SpliceKitTranscriptWord *b) {
                     if (a.startTime < b.startTime) return NSOrderedAscending;
@@ -476,7 +479,7 @@ static NSString *SpliceKitSpeechAuthStatusName(NSInteger status) {
                 self.mutableWords.count, silenceCount, 0,
                 self.errorMessage);
             [[NSNotificationCenter defaultCenter] postNotificationName:@"SpliceKitTranscriptDidComplete" object:self];
-        });
+        }];
 
     } @catch (NSException *e) {
         [self setErrorState:[NSString stringWithFormat:@"FCP Native error: %@. Try Apple Speech engine.", e.reason]];
@@ -575,7 +578,7 @@ static NSString *SpliceKitSpeechAuthStatusName(NSInteger status) {
     });
 
     [self transcribeClipsSequentially:transcribableClips index:0 completion:^{
-        dispatch_async(dispatch_get_main_queue(), ^{
+        [self refineWordEdgesForClips:transcribableClips then:^{
             @synchronized (self.mutableWords) {
                 [self.mutableWords sortUsingComparator:^NSComparisonResult(SpliceKitTranscriptWord *a, SpliceKitTranscriptWord *b) {
                     if (a.startTime < b.startTime) return NSOrderedAscending;
@@ -617,7 +620,7 @@ static NSString *SpliceKitSpeechAuthStatusName(NSInteger status) {
                 self.mutableWords.count, silenceCount, transcribableClips.count,
                 self.errorMessage);
             [[NSNotificationCenter defaultCenter] postNotificationName:@"SpliceKitTranscriptDidComplete" object:self];
-        });
+        }];
     }];
 }
 

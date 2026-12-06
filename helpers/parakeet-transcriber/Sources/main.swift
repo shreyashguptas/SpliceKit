@@ -2,8 +2,12 @@ import Foundation
 import FluidAudio
 
 // Usage:
-//   parakeet-transcriber <audio-file> [--progress] [--speakers] [--model v2|v3|110m]
-//   parakeet-transcriber --batch <json-file> [--progress] [--speakers] [--model v2|v3|110m]
+//   parakeet-transcriber <audio-file> [--progress] [--speakers] [--model v2|v3|110m] [--verbatim]
+//   parakeet-transcriber --batch <json-file> [--progress] [--speakers] [--model v2|v3|110m] [--verbatim]
+//
+// --verbatim: words straight from the decoder's raw tokens (a token that starts with a
+// space starts a word), with their own times: no matching against the result text and
+// no pulling a token across a long pause onto the word before. Without it, as before.
 //
 // Single mode: outputs JSON array of word objects to stdout
 // Batch mode:  reads JSON array of {"file":"path"} from <json-file>,
@@ -61,6 +65,53 @@ func normalizedWordTimings(_ words: [[String: Any]], minimumDuration: Float = 1.
     }
 
     return normalized
+}
+
+/// The speaker whose diarization segment holds the middle of start...end ("Unknown": none).
+func speakerFor(start: Float, end: Float, in speakerSegments: [TimedSpeakerSegment]) -> String {
+    let wordMid = (start + end) / 2.0
+    for seg in speakerSegments where wordMid >= seg.startTimeSeconds && wordMid <= seg.endTimeSeconds {
+        return seg.speakerId
+    }
+    return "Unknown"
+}
+
+/// --verbatim: one word per run of raw tokens, a new word at every token that starts with
+/// whitespace, each with the decoder's own token times.
+func extractRawWords(from result: ASRResult, speakerSegments: [TimedSpeakerSegment]) -> [[String: Any]] {
+    guard let tokenTimings = result.tokenTimings else {
+        return extractWords(from: result, speakerSegments: speakerSegments)
+    }
+    var words: [[String: Any]] = []
+    var text = ""
+    var start: Float = 0
+    var end: Float = 0
+    var confidence: Float = 1
+    func flush() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            var word: [String: Any] = ["word": trimmed, "startTime": start, "endTime": end, "confidence": confidence]
+            let speaker = speakerFor(start: start, end: end, in: speakerSegments)
+            if speaker != "Unknown" { word["speaker"] = speaker }
+            words.append(word)
+        }
+        text = ""
+    }
+    for timing in tokenTimings {
+        let raw = timing.token
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+        let startsWord = raw.unicodeScalars.first.map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+        if startsWord || text.isEmpty {
+            flush()
+            start = Float(timing.startTime)
+            confidence = 1
+        }
+        text += raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        end = Float(timing.endTime)
+        confidence = min(confidence, timing.confidence)
+    }
+    flush()
+    return normalizedWordTimings(words)
 }
 
 /// Extract word list from an ASR result, optionally assigning speakers from diarization segments
@@ -145,14 +196,15 @@ func extractWords(from result: ASRResult, speakerSegments: [TimedSpeakerSegment]
 let args = CommandLine.arguments
 
 guard args.count >= 2 else {
-    printError("Usage: parakeet-transcriber <audio-file> [--progress] [--speakers] [--model v2|v3|110m]")
-    printError("       parakeet-transcriber --batch <manifest.json> [--progress] [--speakers] [--model v2|v3|110m]")
+    printError("Usage: parakeet-transcriber <audio-file> [--progress] [--speakers] [--model v2|v3|110m] [--verbatim]")
+    printError("       parakeet-transcriber --batch <manifest.json> [--progress] [--speakers] [--model v2|v3|110m] [--verbatim]")
     exit(1)
 }
 
 let showProgress = args.contains("--progress")
 let detectSpeakers = args.contains("--speakers")
 let batchMode = args.contains("--batch")
+let verbatim = args.contains("--verbatim")
 
 // Parse --model flag (default: v3)
 var modelVersion: AsrModelVersion = .v3
@@ -374,7 +426,9 @@ Task {
 
         for entry in asrResults {
             let speakerSegments = diarizationMap[entry.file] ?? []
-            let words = extractWords(from: entry.result, speakerSegments: speakerSegments)
+            let words = verbatim
+                ? extractRawWords(from: entry.result, speakerSegments: speakerSegments)
+                : extractWords(from: entry.result, speakerSegments: speakerSegments)
 
             if batchMode {
                 allResults.append(["file": entry.file, "words": words])

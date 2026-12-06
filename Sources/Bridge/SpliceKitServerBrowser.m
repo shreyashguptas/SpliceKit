@@ -184,6 +184,9 @@ NSDictionary *SpliceKit_handleBrowserListClips(NSDictionary *params) {
                         info[@"duration"] = SpliceKit_serializeCMTime(r.duration);
                     }
 
+                    // Keywords, rating and notes (SpliceKitServerOrganize.m), for clips only.
+                    if (![info[@"isProject"] boolValue]) SpliceKit_organizeDescribeBrowserItem(clip, info);
+
                     NSString *handle = SpliceKit_storeHandle(clip);
                     info[@"handle"] = handle;
                     [allClips addObject:info];
@@ -1342,10 +1345,13 @@ static id SpliceKit_resolveMediaImportEvent(NSString *libraryName, NSString *eve
 //   paths       : [str]  — absolute file paths (required)
 //   event?      : str    — case-insensitive substring match for event name
 //   library?    : str    — case-insensitive substring match for library display name
-//   manageFileType? : int — 0 = leave in place (default), other values per FCP
-//                          (e.g. 1 = copy to managed media location).
+//   media?      : str    — "copy" (default): copy the file into the library's media
+//                          folder; "link": leave it where it is (FCP puts a symlink in
+//                          the library). FCP's manageFileType: 0 copies, 1 links
+//                          (checked on FCP 13: the docs had it the other way round).
+//   manageFileType? : int — FCP's raw value, used only when media is not given.
 //
-// Returns { status, event, imported:[{path, handle, name}], skipped:[{path, reason}] }.
+// Returns { status, event, media, imported:[{path, handle, name}], skipped:[{path, reason}] }.
 NSDictionary *SpliceKit_handleMediaImportFile(NSDictionary *params) {
     id pathsAny = params[@"paths"];
     NSString *single = [params[@"path"] isKindOfClass:[NSString class]] ? params[@"path"] : nil;
@@ -1362,8 +1368,17 @@ NSDictionary *SpliceKit_handleMediaImportFile(NSDictionary *params) {
 
     NSString *libHint = [params[@"library"] isKindOfClass:[NSString class]] ? params[@"library"] : nil;
     NSString *eventHint = [params[@"event"] isKindOfClass:[NSString class]] ? params[@"event"] : nil;
+    NSString *media = [params[@"media"] isKindOfClass:[NSString class]] ? [params[@"media"] lowercaseString] : nil;
     NSNumber *manageNum = [params[@"manageFileType"] isKindOfClass:[NSNumber class]] ? params[@"manageFileType"] : nil;
-    int manageFileType = manageNum ? [manageNum intValue] : 0;
+    int manageFileType = 0;   // copy
+    if (media.length > 0) {
+        if ([media isEqualToString:@"copy"]) manageFileType = 0;
+        else if ([media isEqualToString:@"link"]) manageFileType = 1;
+        else return @{@"error": [NSString stringWithFormat:@"media must be \"copy\" or \"link\", not \"%@\"", params[@"media"]]};
+    } else if (manageNum) {
+        manageFileType = [manageNum intValue];
+    }
+    NSString *mediaUsed = manageFileType == 0 ? @"copy" : manageFileType == 1 ? @"link" : [NSString stringWithFormat:@"manageFileType %d", manageFileType];
 
     __block NSDictionary *result = nil;
     SpliceKit_executeOnMainThread(^{
@@ -1424,6 +1439,7 @@ NSDictionary *SpliceKit_handleMediaImportFile(NSDictionary *params) {
             result = @{
                 @"status": imported.count > 0 ? @"ok" : @"error",
                 @"event": eventName ?: @"",
+                @"media": mediaUsed,
                 @"imported": imported,
                 @"skipped": skipped,
             };

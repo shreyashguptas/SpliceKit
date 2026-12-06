@@ -1,7 +1,9 @@
 """Tools: FCPXML import, URL import, FCPXML generation."""
 
 import json
+import re
 import time
+import xml.etree.ElementTree as ET
 
 from ..registry import DESTRUCTIVE, READ, splicekit_tool
 from ..bridge import _call_or_error, _err, _fmt, bridge
@@ -15,6 +17,52 @@ from ..otio_fcpxml import _otio_write_fcpx_string
 # generate it programmatically and import it to create complex
 # timelines without clicking through FCP's UI.
 
+def _xpath_element(root, xpath):
+    """The element an import warning's XPath (/fcpxml[1]/event[1]/...) names, or None."""
+    node = root
+    steps = [s for s in xpath.strip().split("/") if s]
+    if not steps or not re.fullmatch(r"fcpxml(\[1\])?", steps[0]):
+        return None
+    for step in steps[1:]:
+        m = re.fullmatch(r"([\w-]+)(?:\[(\d+)\])?", step)
+        if not m:
+            return None
+        matches = [c for c in node if c.tag == m.group(1)]
+        index = int(m.group(2) or 1) - 1
+        if index >= len(matches):
+            return None
+        node = matches[index]
+    return node
+
+
+def _explain_import_warning(warning: str, xml_path: str) -> str:
+    """A sentence on what to fix for a warning Final Cut Pro gives without one, or ""."""
+    if "no respective media" not in warning:
+        return ""
+    hint = ("the clip asks for a part of its media the file does not have. Most often the "
+            "file's timecode does not start at 0: the asset's start (and the clip's start) "
+            "must be the file's first timecode, e.g. start=\"3600s\" for 01:00:00:00")
+    m = re.search(r"\((/fcpxml[^)]*)\)\s*$", warning)
+    if not (m and xml_path):
+        return hint
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (OSError, ET.ParseError):
+        return hint
+    clip = _xpath_element(root, m.group(1))
+    if clip is None:
+        return hint
+    asset = None
+    ref = clip.get("ref")
+    if ref:
+        asset = next((a for a in root.iter("asset") if a.get("id") == ref), None)
+    if asset is None:
+        return hint
+    return (f"{clip.tag} \"{clip.get('name', '?')}\" (start={clip.get('start', '0s')}, "
+            f"duration={clip.get('duration', '?')}) uses asset {ref} "
+            f"(start={asset.get('start', '0s')}, duration={asset.get('duration', '?')}): " + hint)
+
+
 def _format_import_job(job: dict) -> str:
     lines = [f"Import job {job.get('jobId', '?')}: {job.get('state', '?')}"
              + (f" after {job.get('elapsedSeconds')}s" if job.get("elapsedSeconds") is not None else "")]
@@ -27,6 +75,14 @@ def _format_import_job(job: dict) -> str:
         lines.append(f"  NOTE: {res['libraryNote']}")
     if res.get("routeNote"):
         lines.append(f"  NOTE: {res['routeNote']}")
+    warnings = res.get("warnings") or []
+    if warnings:
+        lines.append(f"  Final Cut Pro's import warnings ({len(warnings)}; clips or media may be missing):")
+        for w in warnings:
+            lines.append(f"    - {w}")
+            why = _explain_import_warning(w, job.get("path") or "")
+            if why:
+                lines.append(f"      Why: {why}")
     if job.get("message") and job.get("state") == "handedToFCP":
         lines.append(f"  {job['message']}")
     if job.get("importError") or job.get("error"):

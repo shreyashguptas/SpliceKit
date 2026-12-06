@@ -446,6 +446,8 @@
     }
     [taskArgs addObject:@"--model"];
     [taskArgs addObject:self.cliModelArg];
+    // Word for word: keep restarts, repeats and fillers (both helpers take it).
+    if (self.verbatim) [taskArgs addObject:@"--verbatim"];
 
     SpliceKitTranscriptDiag_logProcessLaunch(binaryPath, taskArgs);
 
@@ -914,8 +916,9 @@
         return;
     }
 
-    // Finalize — sort, index, detect silences, build UI
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Refine the word edges from the audio (unless alignment is "none"), then finalize —
+    // sort, index, detect silences, build UI — on the main queue.
+    [self refineWordEdgesForClips:transcribableClips then:^{
         @synchronized (self.mutableWords) {
             [self.mutableWords sortUsingComparator:^NSComparisonResult(SpliceKitTranscriptWord *a, SpliceKitTranscriptWord *b) {
                 if (a.startTime < b.startTime) return NSOrderedAscending;
@@ -961,7 +964,7 @@
             transcribableClips.count,
             self.errorMessage);
         [[NSNotificationCenter defaultCenter] postNotificationName:@"SpliceKitTranscriptDidComplete" object:self];
-    });
+    }];
 }
 
 // Transcribe one file with the Parakeet or Whisper CLI.
@@ -989,6 +992,7 @@
     if (self.cliSpeakers) [args addObject:@"--speakers"];
     [args addObject:@"--model"];
     [args addObject:self.cliModelArg];
+    if (self.verbatim) [args addObject:@"--verbatim"];
 
     NSTask *task = [[NSTask alloc] init];
     task.launchPath = binaryPath;
@@ -1125,12 +1129,14 @@
         return;
     }
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @synchronized (self.mutableWords) {
-            [self.mutableWords removeAllObjects];
-            [self.sourceWords removeAllObjects];
-            [self.mutableWords addObjectsFromArray:words];
-        }
+    @synchronized (self.mutableWords) {
+        [self.mutableWords removeAllObjects];
+        [self.sourceWords removeAllObjects];
+        [self.mutableWords addObjectsFromArray:words];
+    }
+    // Refine the word edges from the audio (unless alignment is "none"), then finish on
+    // the main queue.
+    [self refineWordEdgesForClips:nil then:^{
         [self.mutableSilences removeAllObjects];
         [self detectSilences];
         [self assignSpeakers];
@@ -1152,7 +1158,7 @@
         [self updateStatusUI:[NSString stringWithFormat:@"%lu words, %lu pauses",
             (unsigned long)self.mutableWords.count, (unsigned long)self.mutableSilences.count]];
         [[NSNotificationCenter defaultCenter] postNotificationName:@"SpliceKitTranscriptDidComplete" object:self];
-    });
+    }];
 }
 
 @end

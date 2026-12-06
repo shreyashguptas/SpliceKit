@@ -134,6 +134,12 @@
 // forced re-run over a stuck one) drops its result instead of overwriting.
 @property (atomic) NSUInteger runGeneration;
 @property (atomic, strong) NSTask *activeHelperTask;
+// Word-edge refinement (SpliceKitTranscriptPanel+Alignment.m): what the last run did, the
+// voiced spans no word covers (in source time, like sourceWords; guarded by
+// @synchronized (self.mutableWords)) and where they play on the timeline now.
+@property (atomic, readwrite, copy) NSDictionary *alignmentReport;
+@property (nonatomic, strong) NSMutableArray<SpliceKitTranscriptWord *> *sourceSpeechWithoutWords;
+@property (atomic, copy) NSArray<NSDictionary *> *speechWithoutWordsOnTimeline;
 @end
 
 #pragma GCC visibility push(hidden)
@@ -212,6 +218,28 @@ extern NSString *const FCPAttrSegmentEndIndex;
                trimDuration:(double)trimDuration
                  clipHandle:(NSString *)clipHandle
                  completion:(void(^)(NSArray<SpliceKitTranscriptWord *> *, NSError *))completion;
+@end
+
+// Implemented in SpliceKitTranscriptPanel+Alignment.m, called from another file.
+#pragma GCC visibility push(hidden)
+// The word-aligner helper (SpliceKit_findHelperTool; SPLICEKIT_WORD_ALIGNER_PATH overrides).
+NSString *SpliceKitTranscript_wordAlignerPath(void);
+// Runs it on one media file. words: {word, startTime, endTime} in file seconds. Returns its
+// JSON ({words, speechWithoutWords, analysis}) or nil with *errorOut set.
+NSDictionary *SpliceKitTranscript_runWordAligner(NSString *helper, NSString *mediaPath,
+                                                 NSArray<NSDictionary *> *words, NSString **errorOut);
+#pragma GCC visibility pop
+@interface SpliceKitTranscriptPanel (Alignment)
+// After any engine produced a run's words (in mutableWords, before they are adopted):
+// refines their edges per media file unless alignment is @"none", records alignmentReport
+// and the speech-without-words spans, then calls `finish` on the main queue. clipInfos:
+// the run's clips (mediaURL, mediaOrigin, rateFactor); nil in file mode.
+- (void)refineWordEdgesForClips:(NSArray<NSDictionary *> *)clipInfos then:(dispatch_block_t)finish;
+- (void)forgetAlignment;
+- (void)placeSpeechWithoutWordsOnClips:(NSArray<NSDictionary *> *)clips frame:(double)frame;
+- (NSArray<NSDictionary *> *)speechWithoutWordsSourceDictionaries;
+- (void)restoreSpeechWithoutWordsFromDictionaries:(NSArray *)dicts;
+- (void)addAlignmentStateTo:(NSMutableDictionary *)state windowStart:(double)windowStart windowEnd:(double)windowEnd;
 @end
 
 // Implemented in SpliceKitTranscriptPanel+Parakeet.m, called from another file.

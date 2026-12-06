@@ -58,9 +58,19 @@ SK_RPC("timeline.getBeatGrid", SpliceKit_handleTimelineGetBeatGrid, @"safe", @"F
 SK_RPC("timeline.trimClipsToBeats", SpliceKit_handleTrimClipsToBeats, @"destructive", @"Trim clips to a beat grid.")
 SK_RPC("timeline.assembleRandomClipsToBeats", SpliceKit_handleAssembleRandomClipsToBeats, @"destructive", @"Build beat-synced cut from browser pool.")
 SK_RPC("timeline.batchActions", SpliceKit_handleBatchActions, @"destructive", @"Run a sequence of timeline+playback actions.")
-SK_RPC("timeline.batchExport", SpliceKit_handleBatchExport, @"destructive", @"Export each clip via Share.")
+SK_RPC("timeline.batchExport", SpliceKit_handleBatchExport, @"destructive", @"Export each clip via Share, with no window.")
+SK_RPC("timeline.exportRange", SpliceKit_handleExportRange, @"state_dependent", @"Render a timeline range to a WAV and/or H.264 movie via Share, no window.")
+SK_RPC("timeline.exportStatus", SpliceKit_handleExportStatus, @"safe", @"Progress, result and files of an exportRange or batchExport job.")
 SK_RPC("timeline.selectItems", SpliceKit_handleTimelineSelectItems, @"state_dependent", @"Select timeline items by handle (replace/add/remove); never moves the playhead.")
 SK_RPC("timeline.trimClip", SpliceKit_handleTimelineTrimClip, @"destructive", @"Ripple-trim one edit point of a clip by handle, by delta or to an absolute time.")
+SK_RPC("timeline.rollEdit", SpliceKit_handleTimelineRollEdit, @"destructive", @"Roll the edit point at a clip's start or end by handle, by delta or to an absolute time; the two clips' total duration is unchanged (dryRun reports the plan and Final Cut Pro's limit).")
+SK_RPC("timeline.slipClip", SpliceKit_handleTimelineSlipClip, @"destructive", @"Slip a clip by handle: show source media deltaSeconds later (+) or earlier (-), same position and duration (dryRun reports the plan).")
+SK_RPC("timeline.slideClip", SpliceKit_handleTimelineSlideClip, @"destructive", @"Slide a clip by handle between its neighbours by deltaSeconds; the neighbours absorb the move (dryRun reports the plan).")
+SK_RPC("timeline.freezeFrame", SpliceKit_handleTimelineFreezeFrame, @"destructive", @"Add a freeze frame of an exact length at a time (or the playhead) on a clip by handle (or the primary-storyline clip there); one undo step.")
+SK_RPC("timeline.speedRamp", SpliceKit_handleTimelineSpeedRamp, @"destructive", @"Ramp a clip's speed by handle from fromRate to toRate in equal steps (1.0 = 100%); one undo step.")
+SK_RPC("timeline.createCompoundClip", SpliceKit_handleTimelineCreateCompoundClip, @"destructive", @"Create a compound clip from clips given by handle, with a name; one undo step.")
+SK_RPC("timeline.listMulticamAngles", SpliceKit_handleTimelineListMulticamAngles, @"safe", @"The angles of a multicam clip by handle and its active video and audio angles.")
+SK_RPC("timeline.setMulticamAngle", SpliceKit_handleTimelineSetMulticamAngle, @"destructive", @"Switch a multicam clip's active video and/or audio angle by handle; with atSeconds, blade there first and switch the part after (Cut and Switch).")
 SK_RPC("timeline.getClipInfo", SpliceKit_handleTimelineGetClipInfo, @"safe", @"Clip information by handle: Info inspector fields (name, notes, roles, source media file and its media representation) plus SpliceKit extras (timeline placement, effects, title text, markers, transcript words, a frame from the source media file).")
 SK_RPC("timeline.getAudioLevels", SpliceKit_handleTimelineGetAudioLevels, @"safe", @"Peak and RMS audio levels (dBFS) over time for one clip, a list of clips or every clip with audio on the timeline (at most 100 per call), mapped to timeline seconds, with the silence at each clip's start and end, the slices at full scale and, for neighbouring primary-storyline clips that were both analysed, the level jump at the cut between them (a transition on the cut is reported instead); decoded from the source media files by the audio-levels helper, so FCP's volume, fades, effects, retiming and the mix are not applied.")
 SK_RPC("timeline.captureClipFrame", SpliceKit_handleTimelineCaptureClipFrame, @"state_dependent", @"Renders one frame of the clip with effects (FCP's renderer, no playhead move); source=viewer screenshots the Viewer.")
@@ -89,10 +99,10 @@ SK_RPC("effects.list", SpliceKit_handleEffectList, @"safe", @"List all effects o
 SK_RPC("effects.getClipEffects", SpliceKit_handleGetClipEffects, @"safe", @"Effects on selected clip with handles.")
 
 // transcript.* namespace
-SK_RPC("transcript.open", SpliceKit_handleTranscriptOpen, @"destructive", @"Transcribe timeline or file (long-running).")
+SK_RPC("transcript.open", SpliceKit_handleTranscriptOpen, @"destructive", @"Transcribe timeline or file (long-running); word edges refined from the audio unless alignment is none.")
 SK_RPC("transcript.close", SpliceKit_handleTranscriptClose, @"state_dependent", @"Close transcript panel.")
 SK_RPC("transcript.getState", SpliceKit_handleTranscriptGetState, @"safe", @"Read transcript words/silences/speakers.")
-SK_RPC("transcript.deleteWords", SpliceKit_handleTranscriptDeleteWords, @"destructive", @"Delete timeline segments by word range.")
+SK_RPC("transcript.deleteWords", SpliceKit_handleTranscriptDeleteWords, @"destructive", @"Delete timeline segments by word range (padMs and snap for cuts that never clip a neighbour).")
 SK_RPC("transcript.moveWords", SpliceKit_handleTranscriptMoveWords, @"destructive", @"Reorder timeline segments.")
 SK_RPC("transcript.search", SpliceKit_handleTranscriptSearch, @"safe", @"Search transcript text.")
 SK_RPC("transcript.deleteSilences", SpliceKit_handleTranscriptDeleteSilences, @"destructive", @"Ripple-delete pauses.")
@@ -132,6 +142,10 @@ SK_RPC("titles.list", SpliceKit_handleTitlesList, @"safe", @"Installed titles an
 SK_RPC("titles.add", SpliceKit_handleTitlesAdd, @"destructive", @"Connects a title or generator at an exact time, length and lane, with its text and parameters, as one undo step.")
 SK_RPC("titles.getParameters", SpliceKit_handleTitlesGetParameters, @"safe", @"A title or generator's text fields and published parameters, by handle.")
 SK_RPC("titles.setParameters", SpliceKit_handleTitlesSetParameters, @"destructive", @"Changes a title or generator's text, text style and published parameters as one undo step.")
+SK_RPC("color.setWheels", SpliceKit_handleColorSetWheels, @"destructive", @"Sets a clip's Color Wheels (master/shadows/midtones/highlights hue, amount, saturation, brightness; temperature, tint, hue) by handle, adding the effect when missing; one undo step; returns the values read back.")
+SK_RPC("color.setCurves", SpliceKit_handleColorSetCurves, @"destructive", @"Sets a clip's Color Curves (luma/red/green/blue as [[x, y], ...] 0-1) by handle, adding the effect when missing; one undo step; returns the points read back.")
+SK_RPC("color.applyLUT", SpliceKit_handleColorApplyLUT, @"destructive", @"Applies a LUT file to a clip with Final Cut Pro's Custom LUT effect (copied into the Custom LUTs folder when not there), with optional input/output conversion; one undo step.")
+SK_RPC("clip.setSpatialConform", SpliceKit_handleClipSetSpatialConform, @"destructive", @"Sets a clip's Spatial Conform (fit, fill, none) by handle; one undo step.")
 SK_RPC("stabilize.subject", SpliceKit_handleSubjectStabilize, @"destructive", @"Tracks a subject and writes position keyframes on the selected clip.")
 
 // transitions.* namespace
@@ -148,7 +162,11 @@ SK_RPC("dualTimeline.close", SpliceKit_handleDualTimelineClose, @"state_dependen
 SK_RPC("dualTimeline.togglePanel", SpliceKit_handleDualTimelineTogglePanel, @"state_dependent", @"Shows or hides the dual-timeline panel.")
 
 // browser.* namespace
-SK_RPC("browser.listClips", SpliceKit_handleBrowserListClips, @"safe", @"Clips in the browser (the active library's event clips): name, event, duration, handle.")
+SK_RPC("browser.listClips", SpliceKit_handleBrowserListClips, @"safe", @"Clips in the browser (the active library's event clips): name, event, duration, handle; for clips also keywords, rating and notes.")
+SK_RPC("browser.addKeywords", SpliceKit_handleBrowserAddKeywords, @"destructive", @"Adds keywords to a browser clip by handle, to the whole clip or a range (startSeconds/endSeconds from its first frame); one undo step.")
+SK_RPC("browser.removeKeywords", SpliceKit_handleBrowserRemoveKeywords, @"destructive", @"Removes keywords (all when none are named) from a browser clip by handle, from the whole clip or a range; one undo step.")
+SK_RPC("browser.setRating", SpliceKit_handleBrowserSetRating, @"destructive", @"Rates a browser clip or a range of it Favorite, Reject or none (Unrate) by handle; one undo step.")
+SK_RPC("browser.setNotes", SpliceKit_handleBrowserSetNotes, @"destructive", @"Sets a browser clip's Notes by handle (empty clears them); one undo step.")
 SK_RPC("browser.appendClip", SpliceKit_handleBrowserAppendClip, @"destructive", @"browser.placeClip with edit=append: paste a browser clip at the end of the primary storyline (the effect of Append E).")
 SK_RPC("browser.insertClip", SpliceKit_handleBrowserInsertClip, @"destructive", @"browser.placeClip with edit=insert: paste a browser clip at the playhead (the effect of Insert W).")
 SK_RPC("browser.connectClip", SpliceKit_handleBrowserConnectClip, @"destructive", @"browser.placeClip with edit=connect: paste a browser clip as a connected clip at the playhead (the effect of Connect Q).")
@@ -185,6 +203,17 @@ SK_RPC("mixer.volumeBegin", SpliceKit_handleMixerVolumeBegin, @"state_dependent"
 SK_RPC("mixer.volumeEnd", SpliceKit_handleMixerVolumeEnd, @"state_dependent", @"Ends a grouped volume drag on the mixer.")
 SK_RPC("mixer.setAllVolumes", SpliceKit_handleMixerSetAllVolumes, @"state_dependent", @"Sets fader levels for every role at once.")
 
+// keyframes.* namespace
+SK_RPC("keyframes.get", SpliceKit_handleKeyframesGet, @"safe", @"Every keyframe of one property, or of every keyframed property, on a clip by handle: time in timeline seconds, value in the inspector's units, interpolation.")
+SK_RPC("keyframes.set", SpliceKit_handleKeyframesSet, @"destructive", @"Keyframes a clip's transform, opacity, crop or volume by handle at timeline seconds, with linear, smooth, ease or hold interpolation; one undo step.")
+SK_RPC("keyframes.clear", SpliceKit_handleKeyframesClear, @"destructive", @"Removes the keyframes of one property (or all) on a clip by handle; one undo step.")
+
+// audio.* namespace (a clip's own audio, by handle)
+SK_RPC("audio.setClipVolume", SpliceKit_handleAudioSetClipVolume, @"destructive", @"Sets a clip's volume to a flat level in dB by handle, removing its volume keyframes; one undo step.")
+SK_RPC("audio.setFades", SpliceKit_handleAudioSetFades, @"destructive", @"Sets a clip's audio fade-in and/or fade-out length in seconds by handle (0 removes a fade); one undo step.")
+SK_RPC("audio.duck", SpliceKit_handleAudioDuck, @"destructive", @"Lowers music (by role or handles) under speech found from the transcript or the dialogue clips' audio levels, with volume keyframes; one undo step.")
+SK_RPC("audio.setEnhancements", SpliceKit_handleAudioSetEnhancements, @"destructive", @"Reads or sets a clip's Audio Enhancements by handle: loudness, noise removal, voice isolation, hum removal; one undo step.")
+
 // audioBusDiagnostics.* is a prefix route, dispatched explicitly in SpliceKit_handleRequest.
 
 // share.* namespace
@@ -198,6 +227,10 @@ SK_RPC("project.createEvent", NULL, @"modal", @"Starts new event creation (may s
 // Dispatched explicitly in SpliceKit_handleRequest (result passed through SpliceKit_annotateCreateActionFilePanelPending).
 SK_RPC("project.createLibrary", NULL, @"modal", @"Starts new library creation (may show a save panel).")
 SK_RPC("project.open", SpliceKit_handleProjectOpen, @"state_dependent", @"Loads a project by name in the active library.")
+SK_RPC("project.rename", SpliceKit_handleProjectRename, @"destructive", @"Renames a project found by name (event optional), as one undo step; refuses a name another project in its event has.")
+SK_RPC("clip.rename", SpliceKit_handleClipRename, @"destructive", @"Renames a timeline or browser clip by handle, as one undo step.")
+SK_RPC("project.getFormat", SpliceKit_handleProjectGetFormat, @"safe", @"The open project's video format: width, height, frame rate, color space, audio rate, and whether it is empty.")
+SK_RPC("project.setFormat", SpliceKit_handleProjectSetFormat, @"destructive", @"Changes the open project's resolution (e.g. 1080x1920 vertical), and its frame rate only while the project is empty; one undo step; dryRun reports before/after.")
 
 // urlImport.* namespace
 SK_RPC("urlImport.start", SpliceKitURLImport_start, @"state_dependent", @"Begins a background URL import job.")

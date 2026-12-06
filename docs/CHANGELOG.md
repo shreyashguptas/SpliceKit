@@ -8,6 +8,78 @@ that this fork has removed.
 
 ## [Unreleased]
 
+### Check, see and hear an edit
+- **`check_timeline`** finds editing mistakes from the timeline data, with timecode, handles
+  and the tool that fixes each: flash frames, gaps, disabled clips, missing media, words cut
+  by an edit point (with a ready transcript; a voice-over's words only at its own cuts) and
+  straight audio cuts.
+- **`analyze_frame`** reads a frame FCP renders as scopes in numbers: luma histogram, clipped
+  highlights and crushed blacks, average RGB and its cast, saturation, skin-tone share.
+- **`review_range(start, end)`** in one call: the clips and words in a range, frame readings,
+  the range's sound rendered by FCP and measured, and `check_timeline`'s findings.
+- **`measure_loudness(from_timeline=True)`** measures the mix as it plays (FCP renders it).
+
+### Export a range, rename, explain imports
+- **`export_range(start, end, kind)`** renders a timeline range to WAV, MOV or both through
+  FCP's Export File, with no dialog, the user's share destinations untouched and the playhead
+  put back; exact to the frame. Long renders return a job for **`export_status`**, as
+  `batch_export` now does (it moved to `SpliceKitServerShare.m`).
+- **`rename_project`** and **`rename_clip`** (timeline or browser clip by handle), one undo step.
+- **`import_fcpxml`** explains a "no respective media" warning: the clip and asset start and
+  duration, and the usual cause, a timecode start (`start="3600s"` for 01:00:00:00).
+
+### Animate, mix and cut exactly, by handle
+- **Keyframes:** `set_keyframes`, `get_keyframes`, `clear_keyframes` for position, scale,
+  rotation, anchor, opacity, crop and volume, in the inspector's units at timeline seconds.
+- **Audio:** `set_clip_volume`, `set_audio_fades`, `duck_audio` (music under speech from the
+  transcript or levels, one undo step), `set_audio_enhancements` (loudness, noise removal,
+  voice isolation, hum).
+- **Cutting:** `roll_edit`, `slip_clip`, `slide_clip`, `freeze_frame`, `speed_ramp`,
+  `create_compound_clip`, `list_multicam_angles` / `set_multicam_angle`; `direct_timeline_action`
+  takes `handles`.
+
+### Grade, reformat and organise, by handle
+- **`set_color_wheels`, `set_color_curves`, `apply_lut`, `set_spatial_conform`**: FCP's Color
+  Wheels, Color Curves and Custom LUT effects (added when missing) and Fit / Fill / None.
+- **`get_project_format` / `set_project_format`** (e.g. 1080x1920 vertical; the frame rate only
+  while the project is empty).
+- **`add_keywords`, `remove_keywords`, `set_rating`, `set_clip_notes`, `browser_search`** on
+  browser clips, whole or a range; `browser_list_clips` lists keywords, ratings and notes.
+
+### Loudness of a mix: `measure_loudness`
+- **EBU R128 / ITU-R BS.1770-4 loudness of any audio file**: integrated LUFS against a target
+  (default -14, YouTube), true peak (4x oversampled), loudness range (LRA), short-term and
+  momentary maxima and a short-term curve, from a new `loudness` helper
+  (`helpers/loudness.swift`, built by `make tools`). The Tech 3341 tones read -23.0 / -33.0 LUFS
+  and the results match ffmpeg's `ebur128` within 0.3 LU.
+- **Flags with times**: clipping (true peak over -1 dBTP), level jumps (short-term loudness
+  moving over 6 LU within 400 ms) and the whole mix off target. Given a voice stem and a
+  music stem, the voice-minus-music gap while the voice speaks, and where the music comes
+  within 10 LU of it.
+
+### Transcript words start and end where they are spoken
+- **Word edges are refined against the audio after every engine** (`open_transcript(alignment=
+  "refine")`, the default). The engines' word times were up to 0.3 s off, so a cut at a word
+  clipped it. A new model-free helper, `word-aligner` (energy and spectral flux every 10 ms,
+  an adaptive noise floor with hysteresis), moves each start and end onto the voice (up to
+  0.35 s earlier, or later by up to the word's length), never across a neighbour or a pause,
+  plus a 20 ms guard. Whisper starts each word where the one before it ended, so its starts
+  ran up to 0.75 s early: live on the test fixture, its edges were 373 ms off at the median
+  (728 ms worst); refined, 28 ms (39 ms). On the offline benchmark (`say` words) the median
+  edge error falls from 152 ms to 22 ms. `alignment="none"` keeps the engine's times.
+- **Voice with no words is reported.** `get_transcript` warns "voice with no words at
+  12.3–12.9 s — a restart or word may be missing" for every voiced span over 0.25 s that no
+  word covers, such as a restart Whisper merged away.
+- **`open_transcript(verbatim=True)`** keeps fillers, repeats and restarts: Whisper decodes a
+  second time prompted with disfluent text and those words take the first pass's times
+  (WhisperKit's own word times are wrong after a prompt), Parakeet keeps its raw tokens. Off
+  by default; about twice as long with Whisper; rebuild the transcriber helpers
+  (`make transcribers`) to use it.
+- **`open_transcript(wait=True)`** returns when the transcript is ready, with its status, word
+  count and skipped clips.
+- **Safer cuts:** `delete_transcript_words(pad_ms=, snap="silence")` keeps a margin next to the
+  words kept and cuts in the quietest point of the pause. Defaults cut as before.
+
 ### Final Cut Pro's pop-ups: noticed, read in full, pictured, answered as chosen
 - **You hear about a pop-up on the next call.** While Final Cut Pro shows an alert, sheet or
   modal window, every answer carries `pendingDialog` and every MCP tool's answer names the

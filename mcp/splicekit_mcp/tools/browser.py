@@ -16,7 +16,11 @@ from .timeline_reads import _s3
 @splicekit_tool("browser_list_clips", READ, title="List Browser Clips")
 def browser_list_clips(event: str = "") -> str:
     """List what is in the browser (the active library's events): name, event, duration,
-    a handle, and whether each row is a project.
+    a handle, and whether each row is a project. Each source clip also carries its
+    keywords, keywordRanges, rating (favorite / reject / partly favorite / partly reject /
+    mixed / none), ratingRanges (seconds from the clip's first frame) and notes; change
+    them with add_keywords, remove_keywords, set_rating and set_clip_notes, and filter
+    them with browser_search.
 
     Use the handle with add_clip_to_timeline() to make an append, insert or connect edit
     from a clip or a range of it.
@@ -236,7 +240,7 @@ def import_media(paths: list[str] | None = None,
                  path: str = "",
                  event: str = "",
                  library: str = "",
-                 manage_file_type: int = 0) -> str:
+                 media: str = "copy") -> str:
     """Import local media files into an event's browser — the same landing
     place dragging a file into FCP puts it.
 
@@ -249,7 +253,9 @@ def import_media(paths: list[str] | None = None,
         path: Single absolute path (alternative to paths)
         event: Substring match for event name (case-insensitive). Empty = first event.
         library: Substring match for library display name. Empty = any library.
-        manage_file_type: 0 = leave in place (default), 1 = copy into managed media.
+        media: "copy" (default) copies each file into the library's media folder;
+               "link" leaves it where it is (the library keeps a link to it, so moving or
+               deleting the file takes it offline).
 
     Returns imported clip handles plus any skipped paths with reasons.
     """
@@ -260,7 +266,10 @@ def import_media(paths: list[str] | None = None,
         all_paths.append(path)
     if not all_paths:
         return "Error: provide `paths` (list) or `path` (single)"
-    params: dict = {"paths": all_paths, "manageFileType": manage_file_type}
+    media = (media or "copy").strip().lower()
+    if media not in ("copy", "link"):
+        return 'Error: media must be "copy" or "link"'
+    params: dict = {"paths": all_paths, "media": media}
     if event:
         params["event"] = event
     if library:

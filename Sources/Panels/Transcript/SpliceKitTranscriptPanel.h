@@ -73,6 +73,16 @@ typedef NS_ENUM(NSInteger, SpliceKitTranscriptEngine) {
 // Primary storyline only: connected clips (B-roll, music, lanes != 0) are left out.
 // Remembered for later timeline runs until changed.
 @property (nonatomic) BOOL primaryStorylineOnly;
+// Word-edge refinement after every run: @"refine" (default) moves each word's start and end
+// onto the speech in the audio (helpers/word-aligner.swift); @"none" keeps the engine's
+// times. Remembered for later runs until changed.
+@property (nonatomic, copy) NSString *alignment;
+// Word-for-word transcription: Whisper and Parakeet keep restarts, repeats and fillers
+// instead of tidying them away. Off by default; remembered for later runs until changed.
+@property (nonatomic) BOOL verbatim;
+// The alignment and verbatim settings the words in memory were made with (nil: before
+// word-edge refinement existed, or no run yet).
+@property (atomic, copy, readonly) NSDictionary *alignmentReport;
 - (void)transcribeFromURL:(NSURL *)audioURL
        timelineStart:(double)timelineStart
        trimStart:(double)trimStart
@@ -104,6 +114,14 @@ typedef NS_ENUM(NSInteger, SpliceKitTranscriptEngine) {
 // the step in "undoStep". The RPCs and the editor's own Delete key, drag and buttons use it.
 - (NSDictionary *)performEditAsOneUndoStep:(NSString *)name edit:(NSDictionary *(^)(void))edit;
 - (NSDictionary *)deleteWordsFromIndex:(NSUInteger)startIndex count:(NSUInteger)count;
+// The same, with a safer cut. padMs > 0 keeps at least that much audio after the word
+// before and before the word after (the cut moves inward when they are closer), so a word
+// time that is slightly off never clips a neighbour. snap @"silence" moves each cut to the
+// quietest point known within ±padMs of its edge (±150 ms when padMs is 0): the middle of
+// the pause between the words, from the word times and the detected silences. padMs 0 and
+// snap nil or @"none" cut exactly as -deleteWordsFromIndex:count:.
+- (NSDictionary *)deleteWordsFromIndex:(NSUInteger)startIndex count:(NSUInteger)count
+                                 padMs:(double)padMs snap:(NSString *)snap;
 // Words that need not be next to each other: one cut per run of neighbours, latest first.
 - (NSDictionary *)deleteWordsAtIndexes:(NSIndexSet *)indexes;
 - (NSDictionary *)moveWordsFromIndex:(NSUInteger)startIndex count:(NSUInteger)count toIndex:(NSUInteger)destIndex;

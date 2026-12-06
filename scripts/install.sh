@@ -83,12 +83,13 @@ done
 MODDED_APP="$DEST_DIR/${APP_NAME%.app}.app"
 
 # The audio helpers `make deploy` (run by the patcher) builds into the framework:
-# audio-levels (get_audio_levels) and silence-detector (the silence remover).
+# audio-levels (get_audio_levels), silence-detector (the silence remover) and word-aligner
+# (the transcript's word-edge refiner).
 # Prints the names of the ones that are not in the patched app, one per line;
-# prints nothing when both are installed.
+# prints nothing when all are installed.
 missing_audio_helpers() {
     local resources="$MODDED_APP/Contents/Frameworks/SpliceKit.framework/Versions/A/Resources" h
-    for h in audio-levels silence-detector; do
+    for h in audio-levels silence-detector word-aligner; do
         [[ -x "$resources/$h" ]] || printf '%s\n' "$h"
     done
 }
@@ -635,7 +636,7 @@ if $CHECK_ONLY; then
             warn "Audio helper(s) missing from the patched app: ${missing% } — get_audio_levels will report the helper as missing (re-run: make install)"
             CHECK_OK=false
         else
-            log "Audio helpers installed: audio-levels, silence-detector"
+            log "Audio helpers installed: audio-levels, silence-detector, word-aligner"
         fi
     fi
     ensure_mcp         || CHECK_OK=false
@@ -679,7 +680,7 @@ if is_patched; then
     HELPERS_MISSING="$(missing_audio_helpers | tr '\n' ' ')"
     HELPERS_MISSING="${HELPERS_MISSING% }"
 fi
-HELPERS_LINE="  - the audio helpers (audio-levels, silence-detector) are in the patched app"
+HELPERS_LINE="  - the audio helpers (audio-levels, silence-detector, word-aligner) are in the patched app"
 if [[ -n "$HELPERS_MISSING" ]]; then
     HELPERS_LINE="  - NOT installed: audio helper(s) $HELPERS_MISSING (see below)"
 fi
@@ -728,7 +729,7 @@ if [[ -n "$HELPERS_MISSING" ]]; then
 cat <<EOF
 
 NOT installed: the audio helper(s) $HELPERS_MISSING did not build (make deploy:
-the compiler output is above, or swiftc was not found), so get_audio_levels (and the silence remover, for silence-detector)
+the compiler output is above, or swiftc was not found), so get_audio_levels (the silence remover, for silence-detector; the transcript's word-edge refiner, for word-aligner)
 will report the helper as missing. Fix the build (swiftc comes with the Command Line
 Tools: xcode-select --install), then re-run:  make install
 EOF

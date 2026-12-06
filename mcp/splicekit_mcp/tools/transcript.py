@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 from ..registry import DESTRUCTIVE, LOCAL, LOCAL_IDEMPOTENT, READ, splicekit_tool
 from ..bridge import _call_or_error, _err, bridge
@@ -16,7 +17,9 @@ from ..bridge import _call_or_error, _err, bridge
 
 @splicekit_tool("open_transcript", LOCAL)
 def open_transcript(file_url: str = "", force_retranscribe: bool = False,
-                    primary_storyline_only: bool = None, show: bool = False) -> str:
+                    primary_storyline_only: bool = None, show: bool = False,
+                    alignment: str = None, verbatim: bool = None,
+                    wait: bool = False, timeout_seconds: float = 600) -> str:
     """Transcribe the timeline (or a file) for text-based editing.
 
     The Transcript Editor itself stays closed, so the user's edit is never interrupted:
@@ -40,6 +43,24 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
             Omit to keep the current setting (default: include). Clips turned down to
             -60 dB or lower (muted, e.g. -96 dB) are always left out.
         show: also open the Transcript Editor in FCP's main window (default False).
+        alignment: "refine" (the default) moves every word's start and end onto where the
+            speech starts and stops in the audio after the engine runs (no speech model;
+            the engines' own times were measured up to 0.3 s off, so cuts clipped words),
+            with a 20 ms guard so a cut never clips a consonant. It also finds voice with
+            no words (a restart or word the engine dropped), which get_transcript lists
+            as warnings. "none" keeps the engine's times. Omit to keep the current
+            setting; asking for one the transcript was not made with transcribes again.
+        verbatim: word for word: Whisper is prompted to keep "um", "uh", restarts and
+            repeats ("you can… as soon as you put") instead of tidying them into a clean
+            sentence (a second, prompted pass: about twice as long), and Parakeet keeps
+            its raw tokens. Whisper and Parakeet only. Omit to
+            keep the current setting (default False); a change transcribes again.
+        wait: return only when the transcript is ready (or failed), with its status, word
+            count and any skipped clips, instead of returning at once. Default False.
+        timeout_seconds: with wait, the longest to wait (default 600, at most 3600). When
+            the time runs out the answer says the run is still going and gives its
+            progress; open_transcript(wait=True) again keeps waiting (it does not restart
+            a run in progress).
 
     Clips that cannot be transcribed (no audio track, e.g. a screen recording; media on
     an unmounted volume; a file the transcriber cannot decode) are skipped and listed by
@@ -50,7 +71,7 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
     - Deleting words removes those segments from the timeline
     - Dragging words reorders clips on the timeline
 
-    Transcription is async - use get_transcript() to check progress and results.
+    Without wait, transcription is async: get_transcript() gives progress and results.
     """
     params = {}
     if file_url:
@@ -61,7 +82,94 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
         params["primaryStorylineOnly"] = bool(primary_storyline_only)
     if show:
         params["show"] = True
-    return _call_or_error("transcript.open", **params)
+    if alignment is not None and str(alignment).strip():
+        mode = str(alignment).strip().lower()
+        if mode not in ("refine", "none"):
+            return f'Error: alignment must be "refine" or "none", not {alignment!r}'
+        params["alignment"] = mode
+    if verbatim is not None:
+        params["verbatim"] = bool(verbatim)
+    if not wait:
+        return _call_or_error("transcript.open", **params)
+    r = bridge.call("transcript.open", **params)
+    if _err(r):
+        return f"Error: {r.get('error', r)}"
+    return _wait_for_transcript(r, timeout_seconds)
+
+
+# How long a run may stay "idle" after open_transcript before the wait gives up on it:
+# the panel moves to "transcribing" as soon as the run starts.
+_TRANSCRIPT_IDLE_GRACE = 10.0
+
+
+def _wait_for_transcript(opened: dict, timeout_seconds: float) -> str:
+    """Poll transcript.getState until the run is ready or failed, or the time is up."""
+    timeout = max(1.0, min(3600.0, float(timeout_seconds or 600)))
+    started = time.monotonic()
+    # The bridge's "Use transcript.getState to check progress." is what this wait does.
+    message = (opened.get("message") or "Transcript opened.").replace(
+        " Use transcript.getState to check progress.", "")
+    interval = 0.5
+    while True:
+        state = bridge.call("transcript.getState", wordsOnly=True, limit=1, offset=0,
+                            includeSilences=False, includeText=False)
+        if _err(state):
+            return f"{message}\nError while waiting: {state.get('error', state)}"
+        status = state.get("status")
+        waited = time.monotonic() - started
+        if status in ("ready", "error"):
+            lines = [message, f"Waited {waited:.1f}s."] + _transcript_header_lines(state)
+            detail = state.get("errorMessage") or state.get("error")
+            if status == "error":
+                lines.append(f"Error: {detail or 'transcription failed; the bridge gave no reason.'}")
+            else:
+                lines.append("Read the words with get_transcript() (paged), or "
+                             "get_transcript(path=...) to write them all to a file.")
+            return "\n".join(lines)
+        if status == "idle" and waited >= _TRANSCRIPT_IDLE_GRACE:
+            return "\n".join([message, f"No transcription is running after {waited:.0f}s "
+                               "(status idle): nothing was transcribed. Is a project open, "
+                               "with clips that have audio?"] + _transcript_header_lines(state))
+        if waited >= timeout:
+            return "\n".join([message, f"Still {status or 'transcribing'} after {waited:.0f}s "
+                               "(the wait ran out; the run goes on). "
+                               "open_transcript(wait=True) waits again; get_transcript() "
+                               "shows progress."] + _transcript_header_lines(state))
+        time.sleep(min(interval, max(0.05, timeout - waited)))
+        interval = min(interval * 1.5, 3.0)
+
+
+def _alignment_lines(r: dict) -> list:
+    """Word-edge refinement, verbatim mode and the voice-with-no-words warnings."""
+    lines = []
+    a = r.get("alignment") if isinstance(r.get("alignment"), dict) else None
+    if a:
+        mode = a.get("mode", "refine")
+        if mode == "refine" and a.get("applied"):
+            detail = f"{a.get('wordsAligned', 0)} words checked, {a.get('wordsMoved', 0)} moved"
+            if a.get("medianAdjustedMs") is not None:
+                detail += f", median move {a['medianAdjustedMs']} ms, largest {a.get('maxAdjustedMs', 0)} ms"
+            lines.append(f"Alignment: refine (word edges moved onto the speech in the audio; {detail})")
+        elif mode == "refine":
+            lines.append("Alignment: refine (not applied)")
+        else:
+            lines.append("Alignment: none (the engine's word times)")
+        if a.get("note"):
+            lines.append(f"Alignment note: {a['note']}")
+        if a.get("verbatimNote"):
+            lines.append(f"Verbatim note: {a['verbatimNote']}")
+    if r.get("verbatim"):
+        lines.append("Verbatim: on (restarts, repeats and fillers kept)")
+    spans = r.get("speechWithoutWords") or []
+    if spans:
+        lines.append(f"Speech without words ({len(spans)}; check these before cutting nearby):")
+        for s_ in spans[:40]:
+            lines.append("  Warning: " + (s_.get("warning") or
+                         f"voice with no words at {float(s_.get('startTime') or 0):.1f}–"
+                         f"{float(s_.get('endTime') or 0):.1f} s — a restart or word may be missing"))
+        if len(spans) > 40:
+            lines.append(f"  ... and {len(spans) - 40} more")
+    return lines
 
 
 def _transcript_header_lines(r: dict) -> list:
@@ -78,6 +186,7 @@ def _transcript_header_lines(r: dict) -> list:
         lines.append(f"Engine: {engine}" + (f" {model}" if model else ""))
     if r.get("engineNotice"):
         lines.append(f"Engine fallback: {r['engineNotice']}")
+    lines.extend(_alignment_lines(r))
     lines.append(f"Words: {r.get('wordCount', 0)}")
     if r.get("wordsNotOnTimeline"):
         lines.append(f"Transcribed words not on the timeline now (cut, or their clip removed; "
@@ -120,11 +229,12 @@ def _transcript_header_lines(r: dict) -> list:
 def get_transcript(start_seconds: float = None, end_seconds: float = None,
                    offset: int = 0, limit: int = 1000, fields: str = "",
                    words_only: bool = False, include_silences: bool = True,
-                   include_text: bool = False, format: str = "text") -> str:
+                   include_text: bool = False, format: str = "text", path: str = "") -> str:
     """Get the transcript: status, words with timestamps and speakers, and silences.
 
     A long timeline's full state is hundreds of thousands of characters, more than an
-    MCP answer can carry, so this returns one page of words at a time.
+    MCP answer can carry, so this returns one page of words at a time, or, with path,
+    writes every word to a file and answers with a short summary.
 
     Args:
         start_seconds / end_seconds: only words and silences overlapping this timeline
@@ -140,6 +250,10 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
             markers) in full, for the whole transcript. Default False.
         format: "text" (default, one line per word) or "json" (the bridge's answer as
             compact JSON, for parsing).
+        path: write the whole transcript (every word in the window, all pages; offset and
+            limit are ignored) to this file instead of answering with it: a plain path or
+            "~/...", folders created as needed. A path ending in .json is written as JSON
+            whatever format says. The answer is the status lines, the counts and the path.
 
     Status: idle / transcribing / ready / error. While transcribing, the progress line
     gives files done, percent, the transcriber's current step and the elapsed time, and
@@ -150,6 +264,10 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
     unreadable). Raw RPC: transcript.getState with wordsOnly, fields, startSeconds,
     endSeconds, offset, limit, includeSilences, includeText, includeGapBuckets.
     """
+    if path:
+        offset, limit = 0, 0
+        if str(path).lower().endswith(".json"):
+            format = "json"
     params = {"offset": max(0, int(offset or 0))}
     if limit and int(limit) > 0:
         params["limit"] = int(limit)
@@ -168,6 +286,8 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
     if _err(r):
         return f"Error: {r.get('error', r)}"
     if str(format).lower() == "json":
+        if path:
+            return _write_transcript_file(path, json.dumps(r, indent=1, ensure_ascii=False), r)
         return json.dumps(r, separators=(",", ":"), ensure_ascii=False)
 
     lines = _transcript_header_lines(r)
@@ -225,11 +345,35 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
         lines.append("\nError: transcription failed, but the bridge reported no reason. "
                      "Check the SpliceKit log panel in Final Cut Pro for [Transcript] lines.")
 
+    if path:
+        return _write_transcript_file(path, "\n".join(lines) + "\n", r)
+    return "\n".join(lines)
+
+
+def _write_transcript_file(path: str, content: str, r: dict) -> str:
+    """Write a whole transcript to path; answer with the status lines and where it went."""
+    target = os.path.abspath(os.path.expanduser(str(path)))
+    if os.path.isdir(target):
+        return f"Error: {target} is a folder; give a file path, e.g. {os.path.join(target, 'transcript.json')}"
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except OSError as exc:
+        return f"Error: could not write {target}: {exc}"
+    words = r.get("words") or []
+    lines = _transcript_header_lines(r)
+    lines.append(f"Wrote {len(words)} words and {len(r.get('silences') or [])} silences "
+                 f"({len(content.encode('utf-8'))} bytes) to {target}")
+    detail = r.get("errorMessage") or r.get("error")
+    if detail:
+        lines.append(f"Error: {detail}")
     return "\n".join(lines)
 
 
 @splicekit_tool("delete_transcript_words", DESTRUCTIVE)
-def delete_transcript_words(start_index: int, count: int) -> str:
+def delete_transcript_words(start_index: int, count: int, pad_ms: float = 0,
+                            snap: str = "none") -> str:
     """Delete words from the transcript, which removes the corresponding video segments.
 
     This performs a ripple delete on the timeline:
@@ -240,6 +384,14 @@ def delete_transcript_words(start_index: int, count: int) -> str:
     Args:
         start_index: Index of the first word to delete (from get_transcript word list)
         count: Number of consecutive words to delete
+        pad_ms: keep at least this much audio (milliseconds) after the word before and
+            before the word after: the cut moves inward when they are closer, so a word
+            time that is slightly off never clips a neighbour. 0 (default) cuts exactly at
+            the words' edges, as before. 30-60 is a good margin.
+        snap: "silence" moves each cut to the quietest point within ±pad_ms of its edge
+            (±150 ms when pad_ms is 0): the middle of the pause between the words, from the
+            word times and the detected silences, never into a kept word. "none" (default)
+            leaves the edges where the words are. The answer's "cut" gives the times used.
 
     The timeline gap closes automatically (ripple delete).
     Use timeline_action("undo") to reverse. The transcript then lists the words where the
@@ -247,7 +399,17 @@ def delete_transcript_words(start_index: int, count: int) -> str:
     undo, an edit in Final Cut Pro), the edit is refused with nothing cut: read
     get_transcript() again and use the new word numbers.
     """
-    return _call_or_error("transcript.deleteWords", startIndex=start_index, count=count)
+    params = {"startIndex": start_index, "count": count}
+    if pad_ms:
+        if float(pad_ms) < 0:
+            return "Error: pad_ms must be 0 or more"
+        params["padMs"] = float(pad_ms)
+    snap_mode = str(snap or "none").strip().lower()
+    if snap_mode not in ("none", "silence"):
+        return f'Error: snap must be "silence" or "none", not {snap!r}'
+    if snap_mode != "none":
+        params["snap"] = snap_mode
+    return _call_or_error("transcript.deleteWords", **params)
 
 
 @splicekit_tool("move_transcript_words", DESTRUCTIVE)

@@ -195,6 +195,24 @@ get_audio_levels("obj_12")                # peak/RMS of its source audio + the j
 `get_audio_levels` measures the source media file, not FCP's meters: volume, fades and effects
 are not applied.
 
+### Check an edit before calling it done
+```
+check_timeline()                          # flash frames, gaps, missing media, cut words, hard audio cuts -- with the fixing tool
+review_range(10.0, 25.0)                  # clips, words, frame readings, FCP-rendered sound (LUFS, peaks) and the check, for a range
+measure_loudness(from_timeline=True)      # the whole mix as it plays, against -14 LUFS
+export_range(10.0, 25.0, kind="audio")    # a range rendered to a file, no dialog (export_status for long ones)
+```
+
+### By handle, no selection
+```
+set_keyframes("obj_12", "scale", [{"time": 3.0, "value": 100}, {"time": 5.0, "value": 120}])
+set_clip_volume("obj_14", -6); set_audio_fades("obj_14", fade_in_seconds=0.5)
+duck_audio(amount_db=-12)                 # music under speech, one undo step
+roll_edit("obj_12", edge="end", delta_seconds=0.5); slip_clip("obj_12", 1.0)
+set_color_wheels("obj_12", ...); set_spatial_conform("obj_12", "fill"); set_project_format(1080, 1920)
+add_keywords("obj_5", ["interview"]); set_rating("obj_5", "favorite"); browser_search(keywords=["interview"])
+```
+
 ### Add a title or generator, and change it
 ```
 list_titles(kind="title", filter="lower third")        # category, theme, effect ID for each

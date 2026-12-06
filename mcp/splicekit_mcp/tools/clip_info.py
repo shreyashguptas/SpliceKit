@@ -357,9 +357,20 @@ def capture_clip_frame(handle: str, frame_time: float | None = None, frame_max_w
 # Captures the viewer/canvas contents directly — no external
 # screencapture tool needed, no other windows in the way.
 
+def _viewer_frame_note(r: dict) -> str:
+    """Which frame a viewer.capture shows, from its frame wait (empty for an older dylib)."""
+    if r.get("frameConfirmed") is True:
+        return (f"\nFrame: {float(r.get('viewerFrameSeconds', 0)):.3f}s, the playhead's "
+                f"(waited {float(r.get('frameWaitSeconds', 0)):.2f}s for the Viewer to draw it)")
+    if r.get("frameConfirmed") is False:
+        return f"\nWARNING: frame not confirmed: {r.get('frameNote', 'unknown reason')}"
+    return ""
+
+
 @splicekit_tool("capture_viewer", READ)
-def capture_viewer(path: str = "/tmp/splicekit_viewer.png", return_image: bool = True):
-    """Capture the FCP viewer/canvas as a PNG screenshot.
+def capture_viewer(path: str = "/tmp/splicekit_viewer.png", return_image: bool = True,
+                   wait_seconds: float = 5.0):
+    """Capture the FCP viewer/canvas as a PNG screenshot, of the frame at the playhead.
 
     Screenshots the viewer area only (cropped from the FCP window, not the
     whole screen). Captures the window's content directly (CGWindowListCreateImage),
@@ -376,16 +387,29 @@ def capture_viewer(path: str = "/tmp/splicekit_viewer.png", return_image: bool =
               Default: /tmp/splicekit_viewer.png
         return_image: also return the PNG inline as MCP image content (default True),
               so any MCP client can look at it without reading the file.
+        wait_seconds: the Viewer redraws a moment after a seek (seconds, with Final Cut
+              Pro in the background), so the capture first waits, up to this long
+              (default 5, at most 15; 0 = capture at once), until the Viewer has drawn
+              the frame at the playhead. Safe to call straight after seek_to_time().
 
     Returns the file path, image dimensions, and file size, plus the image itself
-    when return_image is True. The saved PNG can also be read from disk.
+    when return_image is True. The saved PNG can also be read from disk. The answer says
+    which frame the Viewer drew ("Frame: 12.500s, the playhead's"), or warns that the
+    picture may be stale when the Viewer had not drawn the playhead's frame in time.
     """
-    r = bridge.call("viewer.capture", path=path)
+    wait = max(0.0, min(15.0, float(wait_seconds or 0)))
+    params = {"path": path}
+    if wait > 0:
+        params.update(waitSeconds=wait, timeout=wait + 20)
+    else:
+        params["waitForFrame"] = False
+    r = bridge.call("viewer.capture", **params)
     if _err(r):
         return f"Error: {r.get('error', r)}"
 
     if r.get("status") == "ok":
         text = (f"Viewer captured: {r.get('path')}\n"
-                f"Size: {r.get('width')}x{r.get('height')} ({r.get('bytes', 0)} bytes)" + _capture_flat_note(r))
+                f"Size: {r.get('width')}x{r.get('height')} ({r.get('bytes', 0)} bytes)"
+                + _viewer_frame_note(r) + _capture_flat_note(r))
         return _maybe_with_image(text, _image_content(path=r.get("path")) if return_image else None)
     return _fmt(r)

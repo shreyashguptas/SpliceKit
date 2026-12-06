@@ -128,16 +128,16 @@ class Case:
     # Steps run before the case, after the playhead / selection prelude and before the
     # timeline snapshot the case is judged against: (tool, args) pairs, or the name of a
     # built-in fixture: "deselect", "edit_point", "speech_fixture", "transcript",
-    # "captions", "bus_effect". Fixtures that add to the timeline are taken away again
+    # "captions", "bus_effect", "beat_song". Fixtures that add to the timeline are taken away again
     # after the case (see Sweep.teardown_fixtures), and the timeline must then match
     # what it was before the setup ran.
     setup: list = field(default_factory=list)
     # The edit must land: the undo stack has to name one of `undo` afterwards. Without
     # this, a tool that quietly did nothing passed, because nothing needed undoing.
     require_undo: bool = False
-    # Needs the Parakeet v3 model on disk (the transcript and caption panels); BLOCKED,
-    # never a download, when it is not there.
-    needs_parakeet: bool = False
+    # Needs a speech model on disk (the transcript and caption panels): Parakeet v3 or
+    # Whisper large-v3 with its helper. BLOCKED, never a download, when neither is there.
+    needs_speech_model: bool = False
     # Undo steps Final Cut Pro records under the case's own step and that belong to the
     # same call (generate_native_captions: the scratch project's "Import XML" sits under
     # its "Paste"). Undone after the case's step when they are next on the stack.
@@ -170,6 +170,41 @@ def modal(cleanup=None, **args) -> Case:
     return Case(args=args, kind="modal", cleanup=cleanup or [])
 
 
+def write_beat_track(path: Path, bpm: float = 120.0, bars: int = 32, rate: int = 44100) -> Path:
+    """A drum loop with an exact beat: kick on 1 and 3, snare on 2 and 4, eighth-note hats;
+    the second half (the "chorus") is louder and adds a bass note on every beat. The song
+    tools need music with a beat, which the QA project's own audio does not have."""
+    import math, random, struct, wave
+    beat = 60.0 / bpm
+    total = int(bars * 4 * beat * rate)
+    samples = [0.0] * total
+    noise = random.Random(7)
+
+    def hit(start, length, fn):
+        s0 = int(start * rate)
+        for k in range(min(int(length * rate), total - s0)):
+            samples[s0 + k] += fn(k / rate)
+
+    for n in range(bars * 4):
+        t = n * beat
+        loud = 1.0 if n < bars * 2 else 1.6
+        if n % 2 == 0:
+            hit(t, 0.25, lambda x: 0.5 * loud * math.sin(2 * math.pi * (55 + 90 * math.exp(-x * 30)) * x) * math.exp(-x * 12))
+        else:
+            hit(t, 0.18, lambda x: 0.3 * loud * noise.uniform(-1, 1) * math.exp(-x * 20))
+        for half in (0.0, 0.5):
+            hit(t + half * beat, 0.05, lambda x: 0.08 * loud * noise.uniform(-1, 1) * math.exp(-x * 80))
+        if n >= bars * 2:
+            hit(t, beat * 0.9, lambda x: 0.15 * math.sin(2 * math.pi * 82.4 * x) * math.exp(-x * 3))
+    peak = max(1e-9, max(abs(v) for v in samples))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<h", int(v / peak * 0.8 * 32767)) for v in samples))
+    return path
+
+
 def skip(reason: str, **args) -> Case:
     return Case(args=args, kind="skip", reason=reason)
 
@@ -178,8 +213,15 @@ def skip(reason: str, **args) -> Case:
 # never hard-codes a handle (they are per-session) or a media path (per-machine).
 #   $SPINE_CLIP       first clip on the primary storyline
 #   $CONNECTED_CLIP   the connected clip above it
+#   $MIDDLE_CLIP      a primary-storyline clip with a clip on both sides ($SPINE_CLIP if none)
+#   $AUDIO_CLIP       a clip with audio, primary storyline first
 #   $EFFECT_STACK     effect-stack handle of the selected clip
 #   $MEDIA_FILE       absolute path of a source media file used on the timeline
+#   $BEAT_FILE        a drum loop made for the run (120 BPM, 4/4, a verse and a louder
+#                     chorus), so the beat and song-structure tools always have a beat
+#   $BEAT_SONG        that loop connected to the timeline with Final Cut Pro's beat map
+#                     (set by the "beat_song" setup step, for the cases that use it)
+#   $PROJECT_NAME     the open project's name (set by "beat_song" too)
 #   $TMP              a scratch directory that the sweep removes afterwards
 #   $PROBE_MEDIA      a small media file made for the run, safe to import and remove
 #   $PROBE_NAME       the name that file lands under in the browser
@@ -222,6 +264,11 @@ CASES: dict[str, Case] = {
     "get_title_text": read(),
     "get_audio_levels": Case(args={"handle": "$CONNECTED_CLIP", "include_image": False},
                              kind="read", timeout=120),
+    "check_timeline": read(expect=r"check_timeline: ", timeout=120),
+    "analyze_frame": Case(args={"handle": "$SPINE_CLIP"}, kind="read", expect=r"Luma \(Rec\.709"),
+    # Renders the range's sound and frames through Final Cut Pro; nothing changes.
+    "review_range": read(start_seconds="$T_A", end_seconds="$T_B", frames=2, timeout=240,
+                         expect=r"(?s)Review of .*Frames .*Sound "),
     "verify_action": read(description="live sweep"),
     "get_viewer_zoom": read(),
     "get_bridge_options": read(),
@@ -336,6 +383,23 @@ CASES.update({
                       require_undo=True),
     # Dry run only: a real move removes the storyline's transitions.
     "move_clips": read(handles="$SPINE_CLIP", dry_run=True, expect=r"DRY RUN|Nothing to move"),
+    # Precise edits. The trims run as dry runs (they still ask FCP's own limit check); a
+    # refusal that names the media handles or the missing neighbour is a correct answer.
+    "roll_edit": read(handle="$SPINE_CLIP", edge="end", delta_seconds=-0.5, dry_run=True,
+                      expect=r"DRY RUN|media|no clip|transition"),
+    "slip_clip": read(handle="$SPINE_CLIP", delta_seconds=0.5, dry_run=True,
+                      expect=r"DRY RUN|media"),
+    "slide_clip": read(handle="$MIDDLE_CLIP", delta_seconds=-0.5, dry_run=True,
+                       expect=r"DRY RUN|media|no clip|transition|both sides"),
+    "freeze_frame": write(at_seconds="$T_EDIT", duration_seconds=1.0, undo=("Freeze Frame",),
+                          require_undo=True, expect=r"Freeze frame OK"),
+    "speed_ramp": read(handle="$SPINE_CLIP", from_rate=1.0, to_rate=0.5, steps=3, dry_run=True,
+                       expect=r"DRY RUN|speed"),
+    "create_compound_clip": write(handles="$CONNECTED_CLIP", undo=("Create Compound Clip",),
+                                  require_undo=True, expect=r"Compound clip created"),
+    # The QA project has no multicam clip: both must say so rather than act on another clip.
+    "list_multicam_angles": read(handle="$SPINE_CLIP", expect=r"not a multicam clip|angle"),
+    "set_multicam_angle": read(handle="$SPINE_CLIP", angle=1, expect=r"not a multicam clip"),
     # Titles and generators. add_title lands a styled title at an exact time and lane as one
     # undo step; the read tools are pointed at the QA project's connected clip, which is
     # not a title, so they must say so rather than read some other clip.
@@ -347,6 +411,20 @@ CASES.update({
                                  expect=r"not a title or generator"),
     "set_title_parameters": Case(args={"handle": "$CONNECTED_CLIP", "text": "x"}, kind="read",
                                  expect=r"not a title or generator"),
+    # Color and format by handle. Adding the effect and setting it is one undo step named
+    # after the effect; the LUT and the project format are dry runs (a LUT file would be
+    # copied into ~/Library, and a format change re-renders the whole project).
+    "set_color_wheels": write(handle="$CONNECTED_CLIP", shadows={"hue": 210, "amount": 0.1},
+                              temperature=5600, require_undo=True, undo=("Color Wheels",),
+                              expect=r'"after"'),
+    "set_color_curves": write(handle="$CONNECTED_CLIP", luma=[[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]],
+                              require_undo=True, undo=("Color Curves",), expect=r'"after"'),
+    "apply_lut": read(handle="$CONNECTED_CLIP", lut_path="$TMP/missing.cube", dry_run=True,
+                      expect=r"No LUT file"),
+    "set_spatial_conform": write(handle="$CONNECTED_CLIP", mode="fill", require_undo=True,
+                                 undo=("Spatial Conform",), expect=r'"after": "fill"'),
+    "get_project_format": read(expect=r'"width"'),
+    "set_project_format": read(width=1080, height=1920, dry_run=True, expect=r"DRY RUN"),
     # The prelude selects the connected clip, so the effect lands on it.
     "apply_effect": write(name="Black & White", require_undo=True,
                           undo=("Add Effect", "Black & White", "Add Video Effect")),
@@ -391,6 +469,18 @@ CASES.update({
                                        "at_seconds": "$T_HOME"},
                                  kind="write", undo=("Paste", "Paste as Connected Clip"),
                                  require_undo=True, expect=r"verified"),
+    # Keywords, ratings and notes on the run's own source clip: dry runs, which still
+    # resolve the handle and the range in Final Cut Pro (the real edits are on the
+    # live-test checklist; their undo names are Final Cut Pro's own).
+    "add_keywords": Case(args={"handle": "$SOURCE_CLIP", "keywords": ["sweep"], "dry_run": True},
+                         kind="read", expect=r"DRY RUN"),
+    "remove_keywords": Case(args={"handle": "$SOURCE_CLIP", "keywords": ["sweep"], "dry_run": True},
+                            kind="read", expect=r"DRY RUN"),
+    "set_rating": Case(args={"handle": "$SOURCE_CLIP", "rating": "favorite", "start_seconds": 0.5,
+                             "end_seconds": 1.5, "dry_run": True}, kind="read", expect=r"DRY RUN"),
+    "set_clip_notes": Case(args={"handle": "$SOURCE_CLIP", "notes": "sweep", "dry_run": True},
+                           kind="read", expect=r"DRY RUN"),
+    "browser_search": read(rating="any", expect=r'"count"'),
     "browser_append_clip": Case(args={"handle": "$SOURCE_CLIP"}, kind="write",
                                 undo=("Append", "Paste", "Append to Storyline",
                                       "Connect to Primary Storyline"),
@@ -446,10 +536,10 @@ CASES.update({
                         invalidates_handles=True),
     "generate_fcpxml": read(items="[]"),
     "export_captions_srt": Case(args={"path": "$TMP/sweep.srt"}, kind="write",
-                                setup=["speech_fixture", "captions"], needs_parakeet=True,
+                                setup=["speech_fixture", "captions"], needs_speech_model=True,
                                 timeout=120),
     "export_captions_txt": Case(args={"path": "$TMP/sweep.txt"}, kind="write",
-                                setup=["speech_fixture", "captions"], needs_parakeet=True,
+                                setup=["speech_fixture", "captions"], needs_speech_model=True,
                                 timeout=120),
 })
 
@@ -462,24 +552,24 @@ CASES.update({
     # primary storyline for the case and taken off again afterwards: the project's own
     # clips carry no speech a transcript can place.
     "get_transcript": Case(args={}, kind="read", expect=r"fox",
-                           setup=["speech_fixture", "transcript"], needs_parakeet=True,
+                           setup=["speech_fixture", "transcript"], needs_speech_model=True,
                            timeout=120),
     "search_transcript": Case(args={"query": "fox"}, kind="read", expect=r"fox",
-                              setup=["speech_fixture", "transcript"], needs_parakeet=True,
+                              setup=["speech_fixture", "transcript"], needs_speech_model=True,
                               timeout=120),
     "delete_transcript_words": Case(args={"start_index": 0, "count": 1}, kind="write",
                                     undo=("Delete", "Delete Words", "Ripple Delete"),
                                     require_undo=True,
                                     setup=["speech_fixture", "transcript"],
-                                    needs_parakeet=True, timeout=120),
+                                    needs_speech_model=True, timeout=120),
     "move_transcript_words": Case(args={"start_index": 0, "count": 1, "dest_index": 3},
                                   kind="write", require_undo=True,
                                   undo=("Move", "Move Words", "Ripple Delete", "Paste"),
                                   setup=["speech_fixture", "transcript"],
-                                  needs_parakeet=True, timeout=120),
+                                  needs_speech_model=True, timeout=120),
     "set_transcript_speaker": Case(args={"start_index": 0, "count": 1, "speaker": "Sweep"},
                                    kind="write", setup=["speech_fixture", "transcript"],
-                                   needs_parakeet=True, timeout=120),
+                                   needs_speech_model=True, timeout=120),
     "delete_transcript_silences": write(min_duration=30.0,
                                         undo=("Delete", "Ripple Delete", "Delete Silences")),
 
@@ -492,14 +582,14 @@ CASES.update({
     "generate_captions": Case(args={}, kind="write", timeout=300,
                               undo=("Paste", "Insert Captions", "Connect to Primary Storyline"),
                               require_undo=True, setup=["speech_fixture", "captions"],
-                              needs_parakeet=True,
+                              needs_speech_model=True,
                               cleanup=[("cleanup_temp_projects", {})]),
     "generate_native_captions": Case(args={}, kind="write", timeout=300,
                                      undo=("Paste", "Insert Captions"),
                                      extra_undo=("Import XML",),
                                      require_undo=True,
                                      setup=["speech_fixture", "captions"],
-                                     needs_parakeet=True,
+                                     needs_speech_model=True,
                                      cleanup=[("cleanup_temp_projects", {})]),
     "cleanup_temp_projects": read(dry_run=True),
     # The counterpart to generate_native_captions, on captions it has just made. Both
@@ -510,25 +600,27 @@ CASES.update({
                             setup=["speech_fixture", "captions",
                                    ("generate_native_captions", {},
                                     ("Paste", "Import XML"))],
-                            needs_parakeet=True, timeout=300),
+                            needs_speech_model=True, timeout=300),
 
     # ---------------------------------------------------------------- beats / music
     # Answers on any timeline: the songs with a beat map, or that there is none.
     "get_beat_grid": read(expect=r"beat map"),
-    "detect_beats": Case(args={"file_path": "$AUDIO_FILE", "limit": 8},
+    "detect_beats": Case(args={"file_path": "$BEAT_FILE", "limit": 8},
                          kind="read", timeout=180),
-    "analyze_song_structure": Case(args={"file_path": "$AUDIO_FILE"},
+    # Reads a file on disk with the loudness helper; no bridge call.
+    "measure_loudness": Case(args={"path": "$AUDIO_FILE"}, kind="read", timeout=180),
+    "analyze_song_structure": Case(args={"file_path": "$BEAT_FILE"},
                                    kind="read", timeout=180),
     # It shows the Sections bar over the timeline; leaving it up made every later
     # capture in the session pick that strip.
-    "song_structure_sections": Case(args={"file_path": "$AUDIO_FILE"},
+    "song_structure_sections": Case(args={"file_path": "$BEAT_FILE"},
                                     kind="read", timeout=180,
                                     cleanup=[("sections_hide", {})]),
-    "beat_sync_blade": Case(args={"file_path": "$AUDIO_FILE", "dry_run": True},
+    "beat_sync_blade": Case(args={"file_path": "$BEAT_FILE", "dry_run": True},
                             kind="read", timeout=180),
     # toggle_structure_blocks does the removal here, which is the only way its real
     # path gets run: on its own it can only ever meet a timeline with no blocks on it.
-    "song_structure_blocks": Case(args={"file_path": "$AUDIO_FILE"}, kind="write",
+    "song_structure_blocks": Case(args={"file_path": "$BEAT_FILE"}, kind="write",
                                   timeout=180,
                                   cleanup=[("toggle_structure_blocks", {}),
                                            ("remove_structure_blocks", {}),
@@ -537,17 +629,22 @@ CASES.update({
     # The beat-driven family reads Final Cut Pro's own beat map, which the sweep's
     # timeline does not have (its connected clip is not an analysed song), so the pass
     # condition is that each tool says so plainly and names the detection to run.
-    "trim_clips_to_beats": dependency("beat map", "enableBeatDetection", timeout=120,
-                                      dry_run=True, source_handle="$CONNECTED_CLIP"),
-    "sync_clips_to_song_beats": dependency("beat map", "enableBeatDetection", timeout=120,
-                                           dry_run=True,
-                                           source_handle="$CONNECTED_CLIP"),
+    # On the drum loop with Final Cut Pro's own beat map ("beat_song"), as dry runs.
+    "trim_clips_to_beats": Case(args={"dry_run": True, "source_handle": "$BEAT_SONG"},
+                                kind="read", setup=["beat_song"], timeout=120,
+                                expect=r"tempo=120\.00"),
+    "sync_clips_to_song_beats": Case(args={"dry_run": True, "source_handle": "$BEAT_SONG"},
+                                     kind="read", setup=["beat_song"], timeout=120,
+                                     expect=r"tempo=120\.00"),
     "build_song_cut": Case(args={"dry_run": True,
                                  "source_handle": "$CONNECTED_CLIP"},
                            kind="read", timeout=180),
-    "assemble_random_clips_to_song_beats": dependency(
-        "beat map", "enableBeatDetection", timeout=180,
-        dry_run=True, source_handle="$CONNECTED_CLIP"),
+    # The library has no browser video clips, so the pool is the project's own clips.
+    "assemble_random_clips_to_song_beats": Case(
+        args={"dry_run": True, "source_handle": "$BEAT_SONG", "max_segments": 8,
+              "clip_source_project_name": "$PROJECT_NAME"},
+        kind="read", setup=["beat_song"], timeout=180,
+        expect=r"(?s)Previewing 8/8 beat segments.*tempo=120\.00"),
 
     # ---------------------------------------------------------------- montage
     "montage_analyze_clips": Case(args={}, kind="read", timeout=300),
@@ -557,6 +654,27 @@ CASES.update({
                              expect=r"[Ee]mpty|required|[Nn]o (segments|clips)|[Ff]ail"),
     "montage_auto": dependency("no FlexMusic songs are installed", timeout=300,
                                song_uid="none"),
+
+    # ---------------------------------------------------------------- motion and mix by handle
+    # $T_HOME is the middle of the connected clip and $T_B a second later, both inside it.
+    "set_keyframes": write(handle="$CONNECTED_CLIP", property="scale",
+                           keyframes='[{"time": $T_HOME, "value": 100}, '
+                                     '{"time": $T_B, "value": 120, "interpolation": "smooth"}]',
+                           undo=("Keyframe scale",), require_undo=True, expect=r"Keyframed: scale"),
+    "get_keyframes": read(handle="$CONNECTED_CLIP"),
+    # The connected clip normally has no keyframes here, so nothing changes; any it has
+    # are put back by the undo.
+    "clear_keyframes": write(handle="$CONNECTED_CLIP", property="all",
+                             undo=("Clear Keyframes",), expect=r"Cleared \d+ keyframe"),
+    "set_clip_volume": write(handle="$CONNECTED_CLIP", db=-3.0, undo=("Set Volume",),
+                             require_undo=True, expect=r"Volume set"),
+    "set_audio_fades": write(handle="$CONNECTED_CLIP", fade_in_seconds=0.25,
+                             undo=("Audio Fades",), require_undo=True,
+                             expect=r"Audio fades set"),
+    "duck_audio": Case(args={"target_handles": ["$CONNECTED_CLIP"],
+                             "speech_ranges": "[[$T_HOME, $T_B]]", "dry_run": True},
+                       kind="read", expect=r"DRY RUN"),
+    "set_audio_enhancements": read(handle="$AUDIO_CLIP", expect=r"Audio Enhancements of"),
 
     # ---------------------------------------------------------------- mixer
     "mixer_set_volume": Case(args={"handle": "$MIXER_VOLUME", "volume_db": 0.0},
@@ -676,6 +794,18 @@ CASES.update({
     "batch_export": Case(args={"scope": "selected", "folder": "$EXPORT_DIR"},
                          kind="write", select_before="$SPINE_CLIP", timeout=300,
                          expect=r"clips? queued"),
+    # One second of the timeline as a WAV and a movie, through the same Share pipeline
+    # with no window; the playhead is put back and the range cleared, so it is a read.
+    "export_range": read(start_seconds="$T_A", end_seconds="$T_B", kind="both",
+                         path="$EXPORT_DIR/", wait_seconds=150, timeout=180,
+                         expect=r"done \(100%\)"),
+    # No job named: lists the exports of this session (batch_export's and export_range's).
+    "export_status": read(),
+    # Undoable renames (Edit > Undo Rename Project / Rename Clip).
+    "rename_project": write(name=EXPECTED_PROJECT, new_name=EXPECTED_PROJECT + " (sweep)",
+                            undo="Rename Project", require_undo=True),
+    "rename_clip": write(handle="$SPINE_CLIP", new_name="sweep renamed clip",
+                         undo="Rename Clip", require_undo=True),
     "open_project": Case(args={"name": EXPECTED_PROJECT}, kind="write",
                          invalidates_handles=True),
     # Mark > Set Range Start / End (setSelectionStart: / setSelectionEnd:); a range
@@ -728,13 +858,29 @@ class Sweep:
         self.speech_name = f"splicekit-sweep-speech-{token}"
         self.speech_path = self.tmp / f"{self.speech_name}.mov"
         self.speech_imported = False
-        # Parakeet v3 must already be on disk: the sweep never starts a model download.
-        models = Path.home() / "Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v3"
-        self.parakeet_ok = models.is_dir() and any(models.glob("*.mlmodelc"))
-        self.parakeet_reason = ("" if self.parakeet_ok else
-                                f"the Parakeet v3 model is not on disk ({models}); the transcript "
-                                "would download it (about 600 MB) first, which the sweep never does. "
-                                "Run open_transcript() once by hand to fetch it.")
+        # The drum loop ($BEAT_FILE) as a browser clip, for the cases that need Final Cut
+        # Pro's own beat map: imported on first use, removed at the end.
+        self.beat_name = f"splicekit-sweep-beat-{token}"
+        self.beat_source = ""
+        # The transcript runs on a model already on disk: the sweep never starts a model
+        # download. Parakeet v3 when it is there, else Whisper large-v3 (the caption
+        # panel's default engine) when its model and helper are.
+        support = Path.home() / "Library/Application Support"
+        parakeet = support / "FluidAudio/Models/parakeet-tdt-0.6b-v3"
+        whisper = support / "SpliceKit/Models/whisper/models/argmaxinc/whisperkit-coreml/openai_whisper-large-v3"
+        whisper_helper = any(os.access(d / "whisper-transcriber", os.X_OK) for d in
+                             (support / "SpliceKit/tools", Path.home() / "Applications/SpliceKit/tools"))
+        if parakeet.is_dir() and any(parakeet.glob("*.mlmodelc")):
+            self.transcript_engine = "parakeetV3"
+        elif whisper.is_dir() and any(whisper.glob("*.mlmodelc")) and whisper_helper:
+            self.transcript_engine = "whisper"
+        else:
+            self.transcript_engine = ""
+        self.speech_model_reason = (
+            "" if self.transcript_engine else
+            f"no speech model is on disk: neither Parakeet v3 ({parakeet}) nor Whisper large-v3 "
+            f"({whisper}) with whisper-transcriber. The transcript would download one first, which "
+            "the sweep never does. Run open_transcript() once by hand to fetch it.")
 
     # -- plumbing ----------------------------------------------------------
 
@@ -804,6 +950,13 @@ class Sweep:
         # A clip with footage, never the gap the primary storyline starts with: batch_export
         # and the dual timeline need something to act on.
         self.placeholders["$SPINE_CLIP"] = (media or spine or [{}])[0].get("handle", "")
+        middle = [i for k, i in enumerate(spine) if 0 < k < len(spine) - 1 and i in media
+                  and spine[k - 1] in media and spine[k + 1] in media]
+        self.placeholders["$MIDDLE_CLIP"] = (middle[0].get("handle", "") if middle
+                                             else self.placeholders["$SPINE_CLIP"])
+        audio = [i for i in media + connected if i.get("hasAudio")]
+        self.placeholders["$AUDIO_CLIP"] = (audio[0].get("handle", "") if audio
+                                            else self.placeholders["$SPINE_CLIP"])
         lane1 = [c for c in connected if c.get("lane") == 1] or connected
         self.placeholders["$CONNECTED_CLIP"] = ((lane1[0].get("handle") if lane1 else "")
                                                 or self.placeholders["$SPINE_CLIP"])
@@ -919,6 +1072,7 @@ class Sweep:
         self.placeholders["$MIXER_STACK"] = es.group(1) if es else ""
 
         self.placeholders["$TMP"] = str(self.tmp)
+        self.placeholders["$BEAT_FILE"] = str(write_beat_track(self.tmp / f"splicekit-sweep-beat-{os.getpid()}.wav"))
 
         # -- what the import tools import ---------------------------------
         # Every name below carries a token unique to this run.
@@ -1040,8 +1194,8 @@ class Sweep:
         started = time.monotonic()
         if case.kind == "skip":
             return Result(tool, SKIPPED, case.reason)
-        if case.needs_parakeet and not self.parakeet_ok:
-            return Result(tool, BLOCKED, self.parakeet_reason)
+        if case.needs_speech_model and not self.transcript_engine:
+            return Result(tool, BLOCKED, self.speech_model_reason)
 
         # The same starting point for every case: the playhead over the connected clip
         # (and the primary-storyline clip under it), that clip selected.
@@ -1167,8 +1321,30 @@ class Sweep:
             if "verified" not in out or out.lower().startswith("error"):
                 raise SetupError(f"appending the speech clip: {' '.join(out.split())[:200]}")
             teardown.append("speech_fixture")
+        elif step == "beat_song":
+            # The drum loop connected under the clips at 0 s, with Final Cut Pro's beat
+            # detection run on it: the beat map trim/sync/assemble read. Both edits are
+            # taken back by undo.
+            source = await self.beat_source_clip()
+            out = await self.call("add_clip_to_timeline",
+                                  {"handle": source, "edit": "connect", "at_seconds": 0}, 120)
+            placed = re.search(r"^Placed: .*?\((obj_\d+)\) lane", out, re.M)
+            if "verified" not in out or not placed:
+                raise SetupError(f"connecting the beat track: {' '.join(out.split())[:200]}")
+            teardown.append(("undo", "Paste"))
+            song = placed.group(1)
+            await self.call("select_clips", {"handles": song})
+            out = await self.call("timeline_action", {"action": "enableBeatDetection"})
+            if out.lstrip().lower().startswith("error"):
+                raise SetupError(f"enableBeatDetection: {' '.join(out.split())[:200]}")
+            teardown.append(("undo", "Enable Beat Detection"))
+            await self.wait_for("get_beat_grid", {}, rf"Song {song} .*\n\s*tempo 120", 120)
+            self.placeholders["$BEAT_SONG"] = song
+            clips = await self.call("get_timeline_clips", {})
+            name = re.search(r"^Sequence: (.+)$", clips, re.M)
+            self.placeholders["$PROJECT_NAME"] = name.group(1).strip() if name else EXPECTED_PROJECT
         elif step == "transcript":
-            await self.call("set_transcript_engine", {"engine": "parakeetV3"})
+            await self.call("set_transcript_engine", {"engine": self.transcript_engine})
             out = await self.call("open_transcript", {"force_retranscribe": True}, 120)
             if out.lower().startswith("error"):
                 raise SetupError(f"open_transcript: {' '.join(out.split())[:200]}")
@@ -1338,6 +1514,22 @@ class Sweep:
         if not self.speech_imported:
             print(f"  importing the speech clip failed: {' '.join(out.split())[:200]}", flush=True)
 
+    async def beat_source_clip(self) -> str:
+        """The drum loop's browser clip, imported into the project's event on first use."""
+        if self.beat_source:
+            return self.beat_source
+        event = self.placeholders.get("$EVENT_NAME", "")
+        out = await self.call("import_media", {"path": self.placeholders["$BEAT_FILE"],
+                                               "event": event}, 180)
+        if '"imported"' not in out or self.beat_name not in out:
+            raise SetupError(f"importing the beat track: {' '.join(out.split())[:200]}")
+        listing = json.loads(await self.call("browser_list_clips", {}))
+        self.beat_source = next((c.get("handle", "") for c in listing.get("clips", [])
+                                 if c.get("name") == self.beat_name), "")
+        if not self.beat_source:
+            raise SetupError("the imported beat track is not in the browser")
+        return self.beat_source
+
     async def remove_fixtures(self) -> None:
         for tool, args in (("close_transcript", {}), ("close_captions", {})):
             try:
@@ -1349,6 +1541,11 @@ class Sweep:
             if "removed" not in out:
                 print(f"  ! removing the speech clip: {' '.join(out.split())[:200]}", flush=True)
             self.speech_imported = False
+        if self.beat_source:
+            out = await self.call("remove_browser_clip", {"name": self.beat_name})
+            if "removed" not in out:
+                print(f"  ! removing the beat track: {' '.join(out.split())[:200]}", flush=True)
+            self.beat_source = ""
 
     async def snapshot(self) -> dict:
         """Everything the sweep promises to leave as it found it, with SpliceKit's

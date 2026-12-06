@@ -213,6 +213,15 @@ class FakeBridge(threading.Thread):
             return r
         if method == "timeline.captureClipFrame":
             r = capture_clip_frame_response({"handle": p.get("handle", "obj_1"), **p})
+            if p.get("path") and isinstance(r, dict):
+                # Like the ObjC handler: the frame is written as a PNG where asked
+                # (analyze_frame reads it back), kept inside this check's work folder.
+                target = self.workdir / Path(str(p["path"])).name
+                try:
+                    target.write_bytes(tiny_png())
+                    r["path"] = str(target)
+                except OSError:
+                    pass
             if isinstance(r, dict):
                 r.setdefault("capture", {})
                 if isinstance(r["capture"], dict):
@@ -421,9 +430,34 @@ def overrides(workdir: Path) -> dict[str, dict]:
         "mixer_set_volume": {"handle": "obj_1", "volume_db": -6.0},
         "trim_clip": {"handle": "obj_1", "edge": "end", "to_seconds": 2.0},
         "move_clips": {"handles": ["obj_1"], "dry_run": True},
+        "roll_edit": {"handle": "obj_1", "edge": "end", "delta_seconds": 0.5, "dry_run": True},
+        "slip_clip": {"handle": "obj_1", "delta_seconds": 0.5, "dry_run": True},
+        "slide_clip": {"handle": "obj_1", "delta_seconds": -0.5, "dry_run": True},
+        "freeze_frame": {"handle": "obj_1", "at_seconds": 1.0, "duration_seconds": 1.5, "dry_run": True},
+        "speed_ramp": {"handle": "obj_1", "from_rate": 1.0, "to_rate": 0.5, "steps": 3, "dry_run": True},
+        "create_compound_clip": {"handles": ["obj_1", "obj_2"], "name": "Check"},
+        "set_multicam_angle": {"handle": "obj_1", "angle": 2, "video": True, "audio": False},
         "add_title": {"name": "Basic Title", "at_seconds": 1.0, "text": "Check", "dry_run": True},
         "get_title_parameters": {"handle": "obj_1"},
+        "set_keyframes": {"handle": "obj_1", "property": "scale",
+                          "keyframes": '[{"time": 1.0, "value": 100}, {"time": 2.0, "value": 120}]',
+                          "dry_run": True},
+        "get_keyframes": {"handle": "obj_1"},
+        "clear_keyframes": {"handle": "obj_1", "property": "scale"},
+        "set_clip_volume": {"handle": "obj_1", "db": -6.0, "dry_run": True},
+        "set_audio_fades": {"handle": "obj_1", "fade_in_seconds": 0.5, "dry_run": True},
+        "duck_audio": {"speech_ranges": "[[1.0, 2.0]]", "dry_run": True},
+        "set_audio_enhancements": {"handle": "obj_1", "dry_run": True},
         "set_title_parameters": {"handle": "obj_1", "text": "Check", "dry_run": True},
+        "set_color_wheels": {"handle": "obj_1", "dry_run": True},
+        "set_color_curves": {"handle": "obj_1", "luma": [[0, 0], [0.5, 0.55], [1, 1]], "dry_run": True},
+        "apply_lut": {"handle": "obj_1", "lut_path": str(workdir / "check.cube"), "dry_run": True},
+        "set_spatial_conform": {"handle": "obj_1", "mode": "fill", "dry_run": True},
+        "set_project_format": {"width": 1080, "height": 1920, "dry_run": True},
+        "add_keywords": {"handle": "obj_1", "keywords": ["check"], "dry_run": True},
+        "remove_keywords": {"handle": "obj_1", "dry_run": True},
+        "set_rating": {"handle": "obj_1", "rating": "favorite", "dry_run": True},
+        "set_clip_notes": {"handle": "obj_1", "notes": "check", "dry_run": True},
         "import_media": {"path": str(workdir / "clip.mov")},
         "remove_browser_clip": {"name": "clip"},
         "set_caption_words": {"words": '[{"text": "Check", "start": 0.0, "end": 1.0}]'},
@@ -434,6 +468,7 @@ def overrides(workdir: Path) -> dict[str, dict]:
         # file when it is installed; a path that does not exist makes them fail fast
         # without analysing anything.
         "detect_beats": {"file_path": str(workdir / "missing.wav")},
+        "measure_loudness": {"path": str(workdir / "missing.wav")},
         "analyze_song_structure": {"file_path": str(workdir / "missing.wav")},
         "beat_sync_blade": {"file_path": str(workdir / "missing.wav")},
         "song_structure_blocks": {"file_path": str(workdir / "missing.wav")},
@@ -444,6 +479,7 @@ def overrides(workdir: Path) -> dict[str, dict]:
             "style": "beat",
         },
         "playback_action": {"action": "goToStart"},
+        "review_range": {"start_seconds": 1.0, "end_seconds": 3.0, "frames": 1},
     }
 
 
@@ -453,6 +489,7 @@ NO_BRIDGE_OK = {
     "import_otio": "missing .otio path returns an error before the bridge is contacted",
     "export_otio": "missing bridge export path returns an error before OTIO write",
     "detect_beats": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
+    "measure_loudness": "given a file it measures that file with the local loudness helper and never talks to the bridge; only from_timeline=True renders through it",
     "analyze_song_structure": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
     "beat_sync_blade": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
     "song_structure_blocks": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",

@@ -238,6 +238,17 @@ id SpliceKit_handleResolveTimelineClip(NSString *handle, id primaryObj,
                                        CMTimeRange *outRange,
                                        NSString **outError);
 
+#pragma mark - Defined in SpliceKitServerPreciseEdits.m
+
+NSDictionary *SpliceKit_handleTimelineRollEdit(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSlipClip(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSlideClip(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineFreezeFrame(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSpeedRamp(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineCreateCompoundClip(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineListMulticamAngles(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSetMulticamAngle(NSDictionary *params);
+
 #pragma mark - Defined in SpliceKitServerClipInfo.m
 
 id SpliceKit_clipInfoMediaComponentWithDepth(id item, int *outDepth);
@@ -334,6 +345,24 @@ NSDictionary *SpliceKit_handleMediaRemoveClip(NSDictionary *params);
 NSDictionary *SpliceKit_handleBrowserConnectClip(NSDictionary *params);
 NSDictionary *SpliceKit_handleBrowserPlaceClipEdit(NSDictionary *params);
 
+#pragma mark - Defined in SpliceKitServerLook.m
+
+NSDictionary *SpliceKit_handleColorSetWheels(NSDictionary *params);
+NSDictionary *SpliceKit_handleColorSetCurves(NSDictionary *params);
+NSDictionary *SpliceKit_handleColorApplyLUT(NSDictionary *params);
+NSDictionary *SpliceKit_handleClipSetSpatialConform(NSDictionary *params);
+NSDictionary *SpliceKit_handleProjectGetFormat(NSDictionary *params);
+NSDictionary *SpliceKit_handleProjectSetFormat(NSDictionary *params);
+
+#pragma mark - Defined in SpliceKitServerOrganize.m
+
+// Adds keywords, keywordRanges, rating, ratingRanges and notes to a browser.listClips row.
+void SpliceKit_organizeDescribeBrowserItem(id item, NSMutableDictionary *info);
+NSDictionary *SpliceKit_handleBrowserAddKeywords(NSDictionary *params);
+NSDictionary *SpliceKit_handleBrowserRemoveKeywords(NSDictionary *params);
+NSDictionary *SpliceKit_handleBrowserSetRating(NSDictionary *params);
+NSDictionary *SpliceKit_handleBrowserSetNotes(NSDictionary *params);
+
 #pragma mark - Defined in SpliceKitServerUI.m
 
 NSDictionary *SpliceKit_handleMenuList(NSDictionary *params);
@@ -368,6 +397,29 @@ NSDictionary *SpliceKit_handleMixerVolumeBegin(NSDictionary *params);
 NSDictionary *SpliceKit_handleMixerVolumeEnd(NSDictionary *params);
 NSDictionary *SpliceKit_handleMixerSetAllVolumes(NSDictionary *params);
 
+#pragma mark - Defined in SpliceKitServerKeyframes.m
+
+// Keyframes on a clip by handle; the helpers below are shared with the audio handlers
+// (main thread; the caller holds the undo scope for the write helpers).
+NSDictionary *SpliceKit_handleKeyframesSet(NSDictionary *params);
+NSDictionary *SpliceKit_handleKeyframesGet(NSDictionary *params);
+NSDictionary *SpliceKit_handleKeyframesClear(NSDictionary *params);
+id SpliceKit_keyframeAudioStack(id clip);
+id SpliceKit_keyframeVolumeChannel(id clip);
+BOOL SpliceKit_keyframeActionBegin(id clip, NSString *name);
+void SpliceKit_keyframeActionEnd(id clip, NSString *name);
+id SpliceKit_keyframeResolveClip(NSString *handle, double *outStart, double *outEnd, double *outFrame, NSString **outError);
+NSArray<NSNumber *> *SpliceKit_keyframeVolumeKeyframeTimes(NSString *handle, NSString **outError);
+NSUInteger SpliceKit_keyframeWriteVolumePoints(NSString *handle, NSArray<NSDictionary *> *points, NSString **outError);
+NSArray<NSNumber *> *SpliceKit_keyframeVolumeAtTimes(NSString *handle, NSArray<NSNumber *> *times, NSString **outError);
+
+#pragma mark - Defined in SpliceKitServerAudioMix.m
+
+NSDictionary *SpliceKit_handleAudioSetClipVolume(NSDictionary *params);
+NSDictionary *SpliceKit_handleAudioSetFades(NSDictionary *params);
+NSDictionary *SpliceKit_handleAudioDuck(NSDictionary *params);
+NSDictionary *SpliceKit_handleAudioSetEnhancements(NSDictionary *params);
+
 #pragma mark - Defined in SpliceKitServerLibrary.m
 
 NSDictionary *SpliceKit_handleShareExport(NSDictionary *params);
@@ -379,6 +431,8 @@ NSDictionary *SpliceKit_handleSelectClipAtPlayheadLane(NSDictionary *params);
 #pragma mark - Defined in SpliceKitServerCapture.m
 
 NSDictionary *SpliceKit_handleCaptureViewer(NSDictionary *params);
+// Records which frame each Viewer last drew (SpliceKitServerCapture.m); installed once.
+BOOL SpliceKit_observeViewerDraws(void);
 NSDictionary *SpliceKit_handleCaptureTimeline(NSDictionary *params);
 NSDictionary *SpliceKit_handleCaptureInspector(NSDictionary *params);
 // One frame of `sequence` at `time` (its own time, as clip ranges are), composited by
