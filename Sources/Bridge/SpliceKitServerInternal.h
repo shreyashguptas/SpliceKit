@@ -368,6 +368,29 @@ NSDictionary *SpliceKit_handleMixerVolumeBegin(NSDictionary *params);
 NSDictionary *SpliceKit_handleMixerVolumeEnd(NSDictionary *params);
 NSDictionary *SpliceKit_handleMixerSetAllVolumes(NSDictionary *params);
 
+#pragma mark - Defined in SpliceKitServerKeyframes.m
+
+// Keyframes on a clip by handle; the helpers below are shared with the audio handlers
+// (main thread; the caller holds the undo scope for the write helpers).
+NSDictionary *SpliceKit_handleKeyframesSet(NSDictionary *params);
+NSDictionary *SpliceKit_handleKeyframesGet(NSDictionary *params);
+NSDictionary *SpliceKit_handleKeyframesClear(NSDictionary *params);
+id SpliceKit_keyframeAudioStack(id clip);
+id SpliceKit_keyframeVolumeChannel(id clip);
+BOOL SpliceKit_keyframeActionBegin(id clip, NSString *name);
+void SpliceKit_keyframeActionEnd(id clip, NSString *name);
+id SpliceKit_keyframeResolveClip(NSString *handle, double *outStart, double *outEnd, double *outFrame, NSString **outError);
+NSArray<NSNumber *> *SpliceKit_keyframeVolumeKeyframeTimes(NSString *handle, NSString **outError);
+NSUInteger SpliceKit_keyframeWriteVolumePoints(NSString *handle, NSArray<NSDictionary *> *points, NSString **outError);
+NSArray<NSNumber *> *SpliceKit_keyframeVolumeAtTimes(NSString *handle, NSArray<NSNumber *> *times, NSString **outError);
+
+#pragma mark - Defined in SpliceKitServerAudioMix.m
+
+NSDictionary *SpliceKit_handleAudioSetClipVolume(NSDictionary *params);
+NSDictionary *SpliceKit_handleAudioSetFades(NSDictionary *params);
+NSDictionary *SpliceKit_handleAudioDuck(NSDictionary *params);
+NSDictionary *SpliceKit_handleAudioSetEnhancements(NSDictionary *params);
+
 #pragma mark - Defined in SpliceKitServerLibrary.m
 
 NSDictionary *SpliceKit_handleShareExport(NSDictionary *params);

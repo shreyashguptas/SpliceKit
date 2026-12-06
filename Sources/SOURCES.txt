@@ -53,6 +53,8 @@ Bridge/SpliceKitServerBrowser.m
 Bridge/SpliceKitServerUI.m
 Bridge/SpliceKitServerInspector.m
 Bridge/SpliceKitServerMixer.m
+Bridge/SpliceKitServerKeyframes.m
+Bridge/SpliceKitServerAudioMix.m
 Bridge/SpliceKitServerLibrary.m
 Bridge/SpliceKitServerCapture.m
 Bridge/SpliceKitServerDialogs.m

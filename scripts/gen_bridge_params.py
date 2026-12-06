@@ -43,6 +43,56 @@ CALL_RE = re.compile(r'\b(SpliceKit_\w+)\(\s*params\s*[,)]')
 # names. Keys listed here are described; any other key the handler reads is still
 # listed (as "read by the handler").
 DESCRIBED: dict[str, dict[str, str]] = {
+    "keyframes.set": {
+        "handle": "string: a clip's handle from timeline.getDetailedState",
+        "property": "string: positionX, positionY, scale, scaleX, scaleY, rotation, anchorX, anchorY, opacity, cropLeft, cropRight, cropTop, cropBottom or volume",
+        "keyframes": "array: {time: timeline seconds, value: inspector units (pixels, percent, degrees, dB), interpolation?: linear | smooth | ease_in | ease_out | hold}",
+        "replace": "bool: remove the property's existing keyframes first (default true)",
+        "dryRun": "bool: report the frame-snapped plan without writing",
+    },
+    "keyframes.get": {
+        "handle": "string: a clip's handle from timeline.getDetailedState",
+        "property": "string: one property (see keyframes.set); empty or all for every keyframed one",
+    },
+    "keyframes.clear": {
+        "handle": "string: a clip's handle from timeline.getDetailedState",
+        "property": "string: one property (see keyframes.set), or all",
+    },
+    "audio.setClipVolume": {
+        "handle": "string: a clip's handle from timeline.getDetailedState",
+        "db": "number: the level in dB (0 = unchanged, -96 or lower = silent, at most +12); the clip's volume keyframes are removed",
+        "dryRun": "bool: report before / requested without changing anything",
+    },
+    "audio.setFades": {
+        "handle": "string: a clip's handle from timeline.getDetailedState",
+        "fadeIn": "number: fade-in length in seconds (0 removes it; leave out to keep)",
+        "fadeOut": "number: fade-out length in seconds (0 removes it; leave out to keep)",
+        "dryRun": "bool: report before / requested without changing anything",
+    },
+    "audio.duck": {
+        "targetHandles": "array: handles of the clips to lower (default: every clip whose audio role is targetRole)",
+        "targetRole": "string: audio role of the clips to lower when targetHandles is empty (default Music)",
+        "underHandles": "array: handles of the speech clips (default: every clip whose audio role is underRole)",
+        "underRole": "string: audio role of the speech clips (default Dialogue)",
+        "amountDb": "number: how far to lower, negative dB (default -12)",
+        "fadeSeconds": "number: ramp down / up length (default 0.3)",
+        "paddingSeconds": "number: added before and after each speech range (default 0.15)",
+        "minGapSeconds": "number: speech ranges closer than this stay ducked between them (default 0.5)",
+        "source": "string: auto (transcript when ready, else audio levels), transcript or levels",
+        "thresholdDb": "number: RMS level that counts as speech for source=levels (default -40)",
+        "minSpeechSeconds": "number: shorter level-detected speech is ignored (default 0.2)",
+        "speechRanges": "array: [start, end] pairs in timeline seconds, used instead of detecting speech",
+        "dryRun": "bool: report the speech ranges and keyframes without writing",
+    },
+    "audio.setEnhancements": {
+        "handle": "string: a clip's handle from timeline.getDetailedState",
+        "loudness": 'number 0-100 (on at that amount), true / "on", or "off"',
+        "loudnessUniformity": "number 0-100 (turns loudness on)",
+        "noiseRemoval": 'number 0-100, true / "on", or "off"',
+        "voiceIsolation": 'number 0-100, true / "on", or "off"',
+        "humRemoval": 'string: "off", "50Hz" or "60Hz"',
+        "dryRun": "bool: report the current state without changing anything",
+    },
     "titles.list": {
         "kind": 'string: "title", "generator" or "all" (default all)',
         "filter": "string: text to match in the name, category or theme",

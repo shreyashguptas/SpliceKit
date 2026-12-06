@@ -583,6 +583,24 @@ set_inspector_property("volume", -6.0)        # set audio volume
 set_inspector_property("positionX", 100.0)    # move clip position
 ```
 
+### Keyframes on a clip by handle
+```
+set_keyframes("obj_12", "scale", [{"time": 10, "value": 100},
+                                  {"time": 12, "value": 120, "interpolation": "smooth"}])   # push-in, 100% -> 120% over 2 s
+set_keyframes("obj_12", "opacity", [{"time": 10, "value": 0}, {"time": 10.5, "value": 100}], dry_run=True)
+get_keyframes("obj_12")                       # every keyframed property: time, value, interpolation
+get_keyframes("obj_12", "volume")             # one property
+clear_keyframes("obj_12", "scale")            # or "all"
+```
+No selection or playhead move; one undo step each ("Keyframe <property>", "Clear <property>
+Keyframes"). Times are timeline seconds (as `get_timeline_clips` gives them), snapped to the
+project's frames and refused outside the clip. Values are in the inspector's units: positionX /
+positionY / anchorX / anchorY in pixels, scale / scaleX / scaleY and opacity in percent, rotation
+in degrees, cropLeft / cropRight / cropTop / cropBottom as the Crop section shows them, volume in
+dB. Interpolation is the move that leaves a keyframe: linear (default), smooth, ease_in,
+ease_out, or hold (a second keyframe one frame before the next). `replace=True` (default)
+removes the property's keyframes first.
+
 ### Transitions
 ```
 list_transitions()                             # list all 376+ available transitions
@@ -630,7 +648,8 @@ is trimmed.
 
 `get_audio_levels` (above, under [Reading the timeline](#reading-the-timeline)) measures
 levels; these tools change them. `direct_timeline_action` changeAudioVolume /
-applyAudioFadesDirect work on the selected clip.
+applyAudioFadesDirect work on the selected clip; the tools under
+[A clip's audio by handle](#a-clips-audio-by-handle) work on any clip by handle.
 
 - `mixer_get_state()` — every clip overlapping the playhead with its volume and
   volumeChannelHandle (SpliceKit's Audio Mixer).
@@ -650,6 +669,30 @@ applyAudioFadesDirect work on the selected clip.
 - `mixer_set_bus_effect_enabled(effect_index, enabled=True, role="")` — enable or disable a
   bus effect.
 - `mixer_remove_bus_effect(effect_index, role="")` — remove a bus effect.
+
+### A clip's audio by handle
+
+No selection or playhead move; each call is one undo step, and `dry_run=True` reports
+without changing anything.
+
+- `set_clip_volume(handle, db, dry_run=False)` — one flat level in dB (-96 = silent, at most
+  +12); the clip's volume keyframes are removed. Undo name "Set Volume".
+- `set_audio_fades(handle, fade_in_seconds=None, fade_out_seconds=None, dry_run=False)` — the
+  fade handles at the ends of the clip's audio, as Modify > Adjust Audio Fades sets them; 0
+  removes a fade, a fade left out is kept. Undo name "Audio Fades".
+- `duck_audio(target_handles=None, target_role="music", under="dialogue", amount_db=-12,
+  fade_seconds=0.3, padding_seconds=0.15, under_handles=None, source="auto",
+  threshold_db=-40, min_gap_seconds=0.5, speech_ranges=None, dry_run=False)` — lowers the
+  target clips (by handle, or every clip whose audio role starts with `target_role`) while the
+  `under` clips speak, with volume keyframes: ramp down, hold, ramp back up. Speech comes from
+  `speech_ranges`, else the timeline transcript when it is ready, else the speech clips' audio
+  levels. Each clip is lowered from its own level, existing volume keyframes inside a duck
+  included. Undo name "Duck Audio".
+- `set_audio_enhancements(handle, loudness=None, loudness_uniformity=None, noise_removal=None,
+  voice_isolation=None, hum_removal=None, dry_run=False)` — the Audio inspector's Audio
+  Enhancements: each cleanup a percent 0-100, true / "on" or "off"; hum removal "off", "50Hz"
+  or "60Hz". With nothing to change it reports the current settings. Undo name "Audio
+  Enhancements".
 
 ---
 

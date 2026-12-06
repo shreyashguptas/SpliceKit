@@ -93,12 +93,17 @@ EFFECTS, TRANSITIONS, COLOR (need a selection first): apply_effect, list_effects
   apply_transition (at the edit point), apply_transition_to_all_clips, list_transitions,
   set_inspector_property, timeline_edit_action (addColorBoard, addColorWheels, addBasicTitle,
   addKeyframe...), batch_apply_effect, batch_color_correct, get_title_text, stabilize_subject.
+KEYFRAMES (by handle, no selection): set_keyframes(handle, property, [{time, value,
+  interpolation}]) animates scale / position / rotation / anchor / opacity / crop / volume in the
+  inspector's units at timeline seconds (one undo step), get_keyframes, clear_keyframes.
 SPEED: timeline_destructive_action("retimeSlow50" | "retimeFast2x" | "retimeNormal" |
   "freezeFrame"...), direct_timeline_action retimeSetRate (any rate), set_playback_speed.
 AUDIO: get_audio_levels first (where is it loud, silent, at full scale; which cut jumps), then
   mixer_get_state / mixer_set_volume / mixer_set_mute / mixer_set_solo (SpliceKit's Audio
-  Mixer), direct_timeline_action changeAudioVolume / applyAudioFadesDirect (select the clip
-  first), trim_clip to move an edit point off a hard audio cut, assign_role (FCP roles),
+  Mixer); by handle, no selection: set_clip_volume (flat dB), set_audio_fades (fade in / out
+  seconds), duck_audio (music under speech, one undo step), set_audio_enhancements (loudness,
+  noise removal, voice isolation, hum); direct_timeline_action changeAudioVolume /
+  applyAudioFadesDirect (select the clip first), trim_clip to move an edit point off a hard audio cut, assign_role (FCP roles),
   timeline_edit_action("detachAudio" | "expandAudio").
 SPEECH / TEXT-BASED EDITING (SpliceKit's Text-Based Editor, not FCP's Transcribe to Captions):
   open_transcript (timeline, or file_url = a path or file:// URL; primary_storyline_only;

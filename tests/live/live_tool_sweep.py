@@ -565,6 +565,27 @@ CASES.update({
     "montage_auto": dependency("no FlexMusic songs are installed", timeout=300,
                                song_uid="none"),
 
+    # ---------------------------------------------------------------- motion and mix by handle
+    # $T_HOME is the middle of the connected clip and $T_B a second later, both inside it.
+    "set_keyframes": write(handle="$CONNECTED_CLIP", property="scale",
+                           keyframes='[{"time": $T_HOME, "value": 100}, '
+                                     '{"time": $T_B, "value": 120, "interpolation": "smooth"}]',
+                           undo=("Keyframe scale",), require_undo=True, expect=r"Keyframed: scale"),
+    "get_keyframes": read(handle="$CONNECTED_CLIP"),
+    # The connected clip normally has no keyframes here, so nothing changes; any it has
+    # are put back by the undo.
+    "clear_keyframes": write(handle="$CONNECTED_CLIP", property="all",
+                             undo=("Clear Keyframes",), expect=r"Cleared \d+ keyframe"),
+    "set_clip_volume": write(handle="$CONNECTED_CLIP", db=-3.0, undo=("Set Volume",),
+                             require_undo=True, expect=r"Volume set"),
+    "set_audio_fades": write(handle="$CONNECTED_CLIP", fade_in_seconds=0.25,
+                             undo=("Audio Fades",), require_undo=True,
+                             expect=r"Audio fades set"),
+    "duck_audio": Case(args={"target_handles": ["$CONNECTED_CLIP"],
+                             "speech_ranges": "[[$T_HOME, $T_B]]", "dry_run": True},
+                       kind="read", expect=r"DRY RUN"),
+    "set_audio_enhancements": read(handle="$CONNECTED_CLIP", expect=r"Audio Enhancements of"),
+
     # ---------------------------------------------------------------- mixer
     "mixer_set_volume": Case(args={"handle": "$MIXER_VOLUME", "volume_db": 0.0},
                              kind="write"),

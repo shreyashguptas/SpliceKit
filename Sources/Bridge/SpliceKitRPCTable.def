@@ -187,6 +187,17 @@ SK_RPC("mixer.volumeBegin", SpliceKit_handleMixerVolumeBegin, @"state_dependent"
 SK_RPC("mixer.volumeEnd", SpliceKit_handleMixerVolumeEnd, @"state_dependent", @"Ends a grouped volume drag on the mixer.")
 SK_RPC("mixer.setAllVolumes", SpliceKit_handleMixerSetAllVolumes, @"state_dependent", @"Sets fader levels for every role at once.")
 
+// keyframes.* namespace
+SK_RPC("keyframes.get", SpliceKit_handleKeyframesGet, @"safe", @"Every keyframe of one property, or of every keyframed property, on a clip by handle: time in timeline seconds, value in the inspector's units, interpolation.")
+SK_RPC("keyframes.set", SpliceKit_handleKeyframesSet, @"destructive", @"Keyframes a clip's transform, opacity, crop or volume by handle at timeline seconds, with linear, smooth, ease or hold interpolation; one undo step.")
+SK_RPC("keyframes.clear", SpliceKit_handleKeyframesClear, @"destructive", @"Removes the keyframes of one property (or all) on a clip by handle; one undo step.")
+
+// audio.* namespace (a clip's own audio, by handle)
+SK_RPC("audio.setClipVolume", SpliceKit_handleAudioSetClipVolume, @"destructive", @"Sets a clip's volume to a flat level in dB by handle, removing its volume keyframes; one undo step.")
+SK_RPC("audio.setFades", SpliceKit_handleAudioSetFades, @"destructive", @"Sets a clip's audio fade-in and/or fade-out length in seconds by handle (0 removes a fade); one undo step.")
+SK_RPC("audio.duck", SpliceKit_handleAudioDuck, @"destructive", @"Lowers music (by role or handles) under speech found from the transcript or the dialogue clips' audio levels, with volume keyframes; one undo step.")
+SK_RPC("audio.setEnhancements", SpliceKit_handleAudioSetEnhancements, @"destructive", @"Reads or sets a clip's Audio Enhancements by handle: loudness, noise removal, voice isolation, hum removal; one undo step.")
+
 // audioBusDiagnostics.* is a prefix route, dispatched explicitly in SpliceKit_handleRequest.
 
 // share.* namespace
