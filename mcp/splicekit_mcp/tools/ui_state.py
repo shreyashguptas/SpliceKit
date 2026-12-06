@@ -52,10 +52,22 @@ def _dialog_headline(r: dict) -> str:
         idx = d.get("index", "?")
         kind = d.get("type") or "window"
         message = str(d.get("message") or d.get("summary") or d.get("title") or "").strip()
+        title = str(d.get("title") or "").strip()
+        if title and title != message and title not in ("Window", "Untitled", "Panel"):
+            kind = f'{kind} "{title}"'
         lines.append(f"[dialog_index {idx}] {kind}: {message}" if message else f"[dialog_index {idx}] {kind}")
         info = str(d.get("informativeText") or "").strip()
         if info:
-            lines.append("  " + info.replace("\n", "\n  "))
+            # FCP's alerts put blank lines before their lists; keep the lines, not the gaps.
+            info_lines = [ln.rstrip() for ln in info.splitlines() if ln.strip()]
+            lines.append("  " + "\n  ".join(info_lines))
+        if d.get("isFilePanel") and not d.get("buttons"):
+            kind = d.get("panelKind") or "file"
+            name = d.get("nameField") or ""
+            where = d.get("directoryPath") or ""
+            lines.append(f"  a {kind} panel" + (f' for "{name}"' if name else "") + (f" in {where}" if where else "")
+                         + ": it draws its controls in another process; dismiss_dialog() cancels it, "
+                           "saving or opening needs a person at the Mac")
         buttons = []
         for b in d.get("buttons") or []:
             if not isinstance(b, dict):
@@ -64,6 +76,22 @@ def _dialog_headline(r: dict) -> str:
             if b.get("enabled") is False:
                 marks.append("disabled")
             buttons.append(f"{b.get('index')} \"{b.get('title')}\"" + (f" ({', '.join(marks)})" if marks else ""))
+        # What else the answer may hang on: a list in a text view or table (FCP names the
+        # affected clips or effects there), and checkboxes such as "Don't ask again".
+        for tv in d.get("textViews") or []:
+            text = str(tv.get("text") or "").strip() if isinstance(tv, dict) else ""
+            if text:
+                shown = text if len(text) <= 600 else text[:600] + " …"
+                lines.append("  text: " + shown.replace("\n", "\n        "))
+        for t in d.get("tables") or []:
+            rows = [str(x) for x in (t.get("rows") or [])] if isinstance(t, dict) else []
+            if rows:
+                more = f" (+{len(rows) - 12} more)" if len(rows) > 12 else ""
+                lines.append("  list: " + "; ".join(rows[:12]) + more)
+        boxes = [f"{c.get('index')} \"{c.get('title')}\" ({'on' if c.get('checked') else 'off'})"
+                 for c in d.get("checkboxes") or [] if isinstance(c, dict)]
+        if boxes:
+            lines.append("  checkboxes: " + "; ".join(boxes))
         if buttons:
             lines.append("  buttons: " + "; ".join(buttons))
         if d.get("unreadable"):

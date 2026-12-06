@@ -33,8 +33,33 @@ that this fork has removed.
   `dialogClosed` and `documentChanged` separately (Continue on an export alert changes
   nothing in the project), and wait for the pop-up from outside FCP's main thread, so an
   app-modal alert's close is seen.
+- **A button that opens another window no longer holds the call.** The button is pressed
+  just after the call finds it, so New… (a Save panel) or Next… (the Export panel's Save
+  sheet) answers within about 2 s instead of timing out after 20 s with FCP's main thread
+  held. A sheet on the modal window is now dialog 0, ahead of the window under it, and a
+  Save/Open panel says that only cancelling it works from the bridge instead of listing no
+  buttons. A click that closes its pop-up and edits nothing now returns in under a second.
+- **The picture shows the text.** When the window server gives no picture (no Screen
+  Recording permission), the pop-up's views are drawn onto its own background colour; an
+  alert's blurred backdrop used to come out transparent, and in Dark Mode its white text
+  with it.
+- Flags such as `hasDialog`, `isModal` and `checked` are JSON `true`/`false`, not `1`/`0`. A
+  plain bridge error reads as its message instead of a Python dict.
 - Documented FCP's "has background tasks that are not yet complete" alert (exporting while
-  Stabilization or optical-flow analysis runs) in the dialog guide.
+  Stabilization or optical-flow analysis runs) in the dialog guide, confirmed live:
+  `-[FFSequenceExporter queueShareOperationsForBatches:addToTheater:]` runs it app-modally
+  after a "Preparing media for share…" wait, after the Save panel; `batch_export` meets it
+  inside its own call. Cancel cancels the share, Continue queues it.
+
+### Signing
+- **Never signs with a certificate Apple has revoked, even one the keychain still calls
+  valid.** `security find-identity -v` can list a revoked Apple Development certificate as
+  valid, with no `CSSMERR_` mark, until something asks Apple; `make deploy` signed with it
+  and macOS moved the app to the Trash. `scripts/sign-app.sh` now asks Apple's OCSP
+  responder about each candidate (`security verify-cert -R ocsp`) and skips one reported
+  revoked, trying the next and falling back to an ad-hoc signature. `SPLICEKIT_SIGN_IDENTITY`
+  (a hash, a name, or `-` for ad hoc) overrides the choice; `--list-identities` and
+  `--is-revoked <SHA-1>` show what it sees.
 
 ### Final Cut Pro 13.0
 Checked against Final Cut Pro 13.0 (build 460023): `make fcp-compat` found two names gone,

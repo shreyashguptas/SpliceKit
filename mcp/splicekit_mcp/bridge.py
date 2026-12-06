@@ -262,6 +262,9 @@ def pending_dialog_note(pending: dict) -> str:
     count = pending.get("dialogCount")
     more = f" ({count} pop-ups are open)" if isinstance(count, int) and count > 1 else ""
     text = " ".join(str(text).split())   # one line, whatever the pop-up's line breaks
+    if pending.get("isFilePanel") and not pending.get("buttons"):
+        return (f"NOTE: Final Cut Pro is showing a pop-up{more}: {text}. It waits for an answer: "
+                "detect_dialog() for details; dismiss_dialog() cancels it.")
     return (f"NOTE: Final Cut Pro is showing a pop-up{more}: {text}. It waits for an answer: "
             "detect_dialog() for details, then click_dialog_button() to answer it.")
 
@@ -299,6 +302,13 @@ def _error_text(error) -> str:
         if buttons:
             lines.append("Buttons: " + buttons)
         return "\n".join(lines)
+    if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"]:
+        # A JSON-RPC error: its message is the sentence. Anything besides the code
+        # follows as JSON, so no field is lost.
+        extra = {k: v for k, v in error.items() if k not in ("message", "code")}
+        if extra:
+            return f"{error['message']} {json.dumps(extra, default=str)}"
+        return error["message"]
     return str(error)
 
 

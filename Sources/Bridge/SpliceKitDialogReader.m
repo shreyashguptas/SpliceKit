@@ -480,7 +480,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
         info[@"class"] = NSStringFromClass([window class]);
         info[@"visible"] = @([window isVisible]);
         info[@"isSheet"] = @([window isSheet]);
-        info[@"isModal"] = @(window == [NSApp modalWindow]);
+        info[@"isModal"] = @((BOOL)(window == [NSApp modalWindow]));
         info[@"frame"] = NSStringFromRect([window frame]);
         info[@"windowNumber"] = @([window windowNumber]);
     } @catch (NSException *e) {}
@@ -525,7 +525,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
             NSMutableDictionary *d = [@{
                 @"index": @(checkboxes.count),
                 @"title": [btn title] ?: @"",
-                @"checked": @(state == NSControlStateValueOn),
+                @"checked": @((BOOL)(state == NSControlStateValueOn)),
                 @"state": state == NSControlStateValueMixed ? @"mixed"
                          : (state == NSControlStateValueOn ? @"on" : @"off"),
                 @"kind": isRadio ? @"radio" : @"checkbox",
@@ -549,7 +549,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
             NSMutableArray *items = [NSMutableArray array];
             for (NSMenuItem *item in [popup itemArray]) {
                 if ([item isSeparatorItem] || [item isHidden]) continue;
-                [items addObject:@{@"title": [item title] ?: @"", @"selected": @([popup selectedItem] == item)}];
+                [items addObject:@{@"title": [item title] ?: @"", @"selected": @((BOOL)([popup selectedItem] == item))}];
             }
             [popups addObject:@{@"index": @(popups.count), @"selectedTitle": [popup titleOfSelectedItem] ?: @"",
                                 @"items": items, @"enabled": @([popup isEnabled]), @"tag": @([popup tag])}];
@@ -586,7 +586,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
             NSMutableArray *segments = [NSMutableArray array];
             for (NSInteger i = 0; i < seg.segmentCount; i++) {
                 [segments addObject:@{@"label": [seg labelForSegment:i] ?: @"",
-                                      @"selected": @(seg.selectedSegment == i), @"index": @(i)}];
+                                      @"selected": @((BOOL)(seg.selectedSegment == i)), @"index": @(i)}];
             }
             [labels addObject:@{@"text": @"[segmented control]", @"segments": segments}];
         } @catch (NSException *e) {}
@@ -651,7 +651,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
             if ([alert showsSuppressionButton]) {
                 NSButton *s = [alert suppressionButton];
                 a[@"suppressionTitle"] = [s title] ?: @"";
-                a[@"suppressionChecked"] = @([s state] == NSControlStateValueOn);
+                a[@"suppressionChecked"] = @((BOOL)([s state] == NSControlStateValueOn));
             }
             NSView *accessory = [alert accessoryView];
             if (accessory) {
@@ -670,8 +670,13 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
         info[@"message"] = a[@"messageText"] ?: @"";
         info[@"informativeText"] = a[@"informativeText"] ?: @"";
     } else {
+        // The first line of text that is not a field's label ("Description:" heads a
+        // field of the Export panel; it says nothing about what the window asks).
         NSString *first = @"";
-        for (NSString *t in allText) { if (SKD_trim(t).length) { first = t; break; } }
+        for (NSString *t in allText) {
+            NSString *trimmed = SKD_trim(t);
+            if (trimmed.length && ![trimmed hasSuffix:@":"]) { first = t; break; }
+        }
         info[@"message"] = first;
     }
     info[@"text"] = [allText componentsJoinedByString:@"\n"];
@@ -747,7 +752,22 @@ NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutable
 
     @try {
         NSWindow *modal = [NSApp modalWindow];
-        if (modal && [modal isVisible]) add(modal, @"modal", nil);
+        if (modal && [modal isVisible]) {
+            // A sheet on the modal window (the Save sheet Next… opens on the Export panel)
+            // is what waits for an answer: the window under it takes none until it goes.
+            // Deepest sheet first, then its parent, then the modal window.
+            NSMutableArray<NSWindow *> *chain = [NSMutableArray array];
+            NSWindow *sheet = [modal attachedSheet];
+            for (int depth = 0; sheet && [sheet isVisible] && depth < 8; depth++) {
+                [chain addObject:sheet];
+                sheet = [sheet attachedSheet];
+            }
+            for (NSInteger k = (NSInteger)chain.count - 1; k >= 0; k--) {
+                NSWindow *parent = k > 0 ? chain[(NSUInteger)k - 1] : modal;
+                add(chain[(NSUInteger)k], @"sheet", [parent title] ?: @"");
+            }
+            add(modal, @"modal", nil);
+        }
 
         // Front to back, then any window orderedWindows leaves out.
         NSMutableArray<NSWindow *> *windows = [[NSApp orderedWindows] mutableCopy] ?: [NSMutableArray array];
@@ -767,11 +787,6 @@ NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutable
                     sheet = [sheet attachedSheet];
                 }
             } @catch (NSException *e) {}
-        }
-        // A modal window's own sheet.
-        if (modal) {
-            NSWindow *sheet = [modal attachedSheet];
-            if (sheet && [sheet isVisible]) add(sheet, @"sheet", [modal title] ?: @"");
         }
         if (blockingOnly) return out;
 
@@ -841,7 +856,7 @@ NSDictionary *SpliceKitDialog_candidateAtIndex(NSNumber *index, NSString **error
 NSDictionary *SpliceKitDialog_shortSummary(NSDictionary *description) {
     NSMutableDictionary *s = [NSMutableDictionary dictionary];
     for (NSString *key in @[@"type", @"title", @"message", @"informativeText", @"dialogIndex", @"dialogCount",
-                            @"isFilePanel"]) {
+                            @"isFilePanel", @"panelKind", @"nameField"]) {
         if (description[key]) s[key] = description[key];
     }
     NSMutableArray *titles = [NSMutableArray array];
@@ -866,9 +881,22 @@ NSString *SpliceKitDialog_oneLine(NSDictionary *d) {
     }
     NSMutableString *line = [NSMutableString stringWithFormat:@"\"%@\"", SKD_clip(message, 300)];
     if (info.length) {
-        NSString *flat = [[info componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]
-                          componentsJoinedByString:@" "];
-        [line appendFormat:@" (%@)", SKD_clip(flat, 300)];
+        // One line: every run of spaces and line breaks becomes one space.
+        NSMutableArray *words = [NSMutableArray array];
+        for (NSString *w in [info componentsSeparatedByCharactersInSet:
+                                 [NSCharacterSet whitespaceAndNewlineCharacterSet]]) {
+            if (w.length) [words addObject:w];
+        }
+        [line appendFormat:@" (%@)", SKD_clip([words componentsJoinedByString:@" "], 300)];
+    }
+    if ([d[@"isFilePanel"] boolValue] && titles.count == 0) {
+        // A Save or Open panel draws its controls in another process: nothing to press here.
+        NSString *kind = [d[@"panelKind"] isKindOfClass:[NSString class]] ? d[@"panelKind"] : @"file";
+        NSString *name = [d[@"nameField"] isKindOfClass:[NSString class]] ? d[@"nameField"] : @"";
+        [line appendFormat:@" — a %@ panel%@: only cancelling it works from here "
+                            @"(dismiss_dialog()); saving or opening needs a person at the Mac",
+                           kind, name.length ? [NSString stringWithFormat:@" for \"%@\"", name] : @""];
+        return line;
     }
     [line appendFormat:@" — buttons: %@", titles.count ? [titles componentsJoinedByString:@", "] : @"(none)"];
     return line;
@@ -885,6 +913,40 @@ NSString *SpliceKitDialog_blockingMessage(NSDictionary *description, NSString *m
 }
 
 #pragma mark - Capture
+
+// The rep drawn over an opaque fill of the window's background colour (in the window's
+// appearance), or nil when that cannot be done.
+static NSBitmapImageRep *SpliceKitDialog_onWindowBackground(NSBitmapImageRep *rep, NSWindow *window) {
+    CGImageRef image = [rep CGImage];
+    if (!image) return nil;
+    size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    if (width < 2 || height < 2) return nil;
+    __block CGFloat red = 0.93, green = 0.93, blue = 0.93, alpha = 1.0;
+    void (^resolve)(void) = ^{
+        NSColor *bg = [[window backgroundColor] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+        if (!bg || [bg alphaComponent] < 0.5)
+            bg = [[NSColor windowBackgroundColor] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+        if (bg) [bg getRed:&red green:&green blue:&blue alpha:&alpha];
+    };
+    NSAppearance *appearance = [window effectiveAppearance];
+    if (appearance) [appearance performAsCurrentDrawingAppearance:resolve];
+    else resolve();
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, width, height, 8, 0, space,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!ctx) return nil;
+    CGContextSetRGBFillColor(ctx, red, green, blue, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, width, height));
+    CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), image);
+    CGImageRef flat = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!flat) return nil;
+    NSBitmapImageRep *out = [[NSBitmapImageRep alloc] initWithCGImage:flat];
+    CGImageRelease(flat);
+    [out setSize:[rep size]];
+    return out;
+}
 
 NSData *SpliceKitDialog_capturePNG(NSWindow *window, NSString **how) {
     if (!window) return nil;
@@ -920,7 +982,12 @@ NSData *SpliceKitDialog_capturePNG(NSWindow *window, NSString **how) {
         if (bounds.size.width < 2 || bounds.size.height < 2) return nil;
         NSBitmapImageRep *rep = [view bitmapImageRepForCachingDisplayInRect:bounds];
         [view cacheDisplayInRect:bounds toBitmapImageRep:rep];
-        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        // The drawing leaves out what the window server composites behind the views: an
+        // alert's blurred backdrop comes out transparent, and in Dark Mode its white text
+        // then vanishes on a white image viewer. Put it on the window's own background
+        // colour, resolved in the window's appearance.
+        NSBitmapImageRep *flat = SpliceKitDialog_onWindowBackground(rep, window);
+        NSData *png = [(flat ?: rep) representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if (png.length) {
             if (how) *how = @"view drawing (cacheDisplayInRect:)";
             return png;

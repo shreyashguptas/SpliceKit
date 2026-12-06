@@ -60,7 +60,7 @@ static NSArray *Titles(NSArray<NSButton *> *buttons) {
 static void CheckAlert(void) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = @"\"_stab test v3\" has background tasks that are not yet complete.";
-    alert.informativeText = @"If you continue, these effects may be missing or have reduced quality:\nStabilization";
+    alert.informativeText = @"If you continue, these effects may be missing or have reduced quality: \n\nStabilization";
     [alert addButtonWithTitle:@"Continue"];
     [alert addButtonWithTitle:@"Cancel"];
     alert.showsSuppressionButton = YES;
@@ -112,6 +112,7 @@ static void CheckAlert(void) {
     NSMutableDictionary *withType = [d mutableCopy];
     withType[@"type"] = @"modal";
     NSString *line = SpliceKitDialog_oneLine(withType);
+    CHECK(!Has(line, @"  "), "one line has no runs of spaces: %s", line.UTF8String);
     CHECK(Has(line, @"has background tasks") && Has(line, @"Stabilization") && Has(line, @"buttons: Continue, Cancel"),
           "one line names text and buttons: %s", line.UTF8String);
     NSDictionary *summary = SpliceKitDialog_shortSummary(withType);
@@ -128,6 +129,18 @@ static void CheckAlert(void) {
     NSData *png = SpliceKitDialog_capturePNG(window, &how);
     CHECK(png.length > 100, "an image of an off-screen alert");
     CHECK(Has(how, @"cacheDisplayInRect"), "drawn from its views when the window server has none: %s", how.UTF8String);
+    // The drawing has no backdrop; the picture must be opaque so light text shows.
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:png];
+    if (rep) {
+        NSColor *corner = [rep colorAtX:2 y:2], *middle = [rep colorAtX:rep.pixelsWide / 2 y:rep.pixelsHigh / 2];
+        CHECK(corner.alphaComponent > 0.99 && middle.alphaComponent > 0.99,
+              "the picture is opaque (corner alpha %.2f)", corner.alphaComponent);
+    }
+    // Flags are JSON booleans, not 0/1.
+    NSData *json = [NSJSONSerialization dataWithJSONObject:SpliceKitDialog_describe(window, NO) options:0 error:nil];
+    NSString *jsonText = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    CHECK(Has(jsonText, @"\"isModal\":false") && Has(jsonText, @"\"checked\":false") &&
+          Has(jsonText, @"\"isDefault\":true"), "booleans serialize as true/false");
 }
 
 static void CheckCustomSheet(void) {
@@ -260,6 +273,44 @@ static void CheckDuplicateExactTitles(void) {
           "two buttons with the same title need an index: %s", err.UTF8String);
 }
 
+// A sheet on the modal window (the Save sheet on the Export panel) is the pop-up that
+// waits for an answer, so it comes before the window under it.
+static void CheckSheetOnModalComesFirst(void) {
+    NSPanel *modal = [[NSPanel alloc] initWithContentRect:NSMakeRect(200, 200, 500, 300)
+                                                styleMask:NSWindowStyleMaskTitled
+                                                  backing:NSBackingStoreBuffered defer:NO];
+    modal.title = @"Export File";
+    NSWindow *sheet = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 150)
+                                                  styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered defer:NO];
+    sheet.title = @"Save";
+    NSModalSession session = [NSApp beginModalSessionForWindow:modal];
+    [modal beginSheet:sheet completionHandler:nil];
+    for (int i = 0; i < 20 && ![sheet isVisible]; i++) {
+        [NSApp runModalSession:session];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    if ([NSApp modalWindow] == modal && [sheet isVisible]) {
+        NSArray *c = SpliceKitDialog_candidates(YES, nil);
+        CHECK(c.count >= 2 && c[0][@"window"] == sheet && [c[0][@"type"] isEqualToString:@"sheet"] &&
+              c[1][@"window"] == modal && [c[1][@"type"] isEqualToString:@"modal"],
+              "the modal's sheet is dialog 0, the modal dialog 1 (got %lu)", (unsigned long)c.count);
+        CHECK([c[0][@"parentWindow"] isEqualToString:@"Export File"], "the sheet names its parent");
+    } else {
+        printf("note: no modal session with a sheet here; order check skipped\n");
+    }
+    [modal endSheet:sheet];
+    [NSApp endModalSession:session];
+    [modal orderOut:nil];
+}
+
+static void CheckFilePanelLine(void) {
+    NSString *line = SpliceKitDialog_oneLine(@{@"message": @"Save", @"buttons": @[], @"isFilePanel": @YES,
+                                               @"panelKind": @"save", @"nameField": @"out.mov"});
+    CHECK(Has(line, @"a save panel for \"out.mov\"") && Has(line, @"dismiss_dialog()") &&
+          !Has(line, @"(none)"), "a file panel's line says only cancel works: %s", line.UTF8String);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2 || strcmp(argv[1], "check") != 0) {
@@ -270,6 +321,8 @@ int main(int argc, const char *argv[]) {
         CheckAlert();
         CheckCustomSheet();
         CheckDuplicateExactTitles();
+        CheckSheetOnModalComesFirst();
+        CheckFilePanelLine();
         if (sFailures) {
             fprintf(stderr, "%d check(s) failed\n", sFailures);
             return 1;

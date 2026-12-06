@@ -67,6 +67,19 @@ class TestDialogSourcesUseTheReader(unittest.TestCase):
             self.assertIn("SpliceKitDialog_candidateAtIndex", body, handler)
             self.assertIn("SpliceKit_dialogIndexParam(params[@\"dialogIndex\"])", body, handler)
 
+    def test_buttons_are_pressed_after_the_main_thread_call_returns(self):
+        # A button that opens another modal window (New… opens a Save panel) would run
+        # that window's modal loop inside the bridge's main-thread call.
+        text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServerDialogs.m").read_text()
+        helper = text[text.index("static void SpliceKit_dialogPressSoon("):]
+        helper = helper[:helper.index("\n}\n")]
+        self.assertIn("CFRunLoopPerformBlock(main, kCFRunLoopCommonModes", helper)
+        for handler in ("SpliceKit_handleDialogClick", "SpliceKit_handleDialogDismiss"):
+            start = text.index(f"NSDictionary *{handler}(NSDictionary *params) {{")
+            end = text.find("\nNSDictionary *SpliceKit_handleDialog", start + 1)
+            body = text[start:end if end > 0 else len(text)]
+            self.assertIn("SpliceKit_dialogPressSoon(target, callerOnMain)", body, handler)
+
     def test_dispatcher_refusal_and_note_carry_the_dialog(self):
         text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServer.m").read_text()
         self.assertIn("SpliceKitDialog_blockingMessage(blocking, method)", text)

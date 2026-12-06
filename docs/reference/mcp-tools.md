@@ -941,9 +941,11 @@ select_dialog_popup(select="4K")     # choose from dropdown (popup_index=, dialo
 dismiss_dialog()                     # press its Cancel button; none = refused, buttons listed
 dismiss_dialog(action="default")     # press its default (Return) button
 ```
-`click_dialog_button` reports `dialogClosed` and, for a confirming button, `documentChanged`.
-Save/open file panels can be cancelled, not confirmed; macOS's own prompts (permissions,
-"quit unexpectedly") belong to other processes and are not visible to the bridge.
+`click_dialog_button` reports `dialogClosed` and, for a confirming button, `documentChanged`;
+the button is pressed just after the call finds it, so one that opens another window (New…,
+Next…) does not hold the call. A sheet on the modal window comes first (dialog 0).
+Save/open file panels can be cancelled, not confirmed, and say so; macOS's own prompts
+(permissions, "quit unexpectedly") belong to other processes and are not visible to the bridge.
 
 Guide: [dialog-automation.md](../guides/dialog-automation.md).
 

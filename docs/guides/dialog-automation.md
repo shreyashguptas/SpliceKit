@@ -37,8 +37,9 @@ SpliceKit provides six tools for reading and answering them:
 Every action tool also takes `dialog_index`, to act on a pop-up other than the front one.
 These tools work with all dialog types: modal windows, sheets, alerts, panels, progress
 dialogs, and share sheets. They all find pop-ups the same way, in the same order: the
-app-modal window first, then sheets (front window first, a sheet on a sheet after its
-parent), then other alert and dialog panels.
+app-modal window first (a sheet on it before it: the Save sheet that Next… opens on the
+Export panel is the one waiting for an answer), then sheets (front window first, a sheet on
+a sheet after its parent), then other alert and dialog panels.
 
 **SpliceKit does not answer pop-ups for you.** Read the pop-up and choose. The only
 exceptions are FCP's "video properties not recognized" alert and the "Clips were trimmed to
@@ -99,18 +100,29 @@ For each pop-up:
 - **tables** — lists of files or effects (`NSTableView` / `NSOutlineView`): the rows on
   screen, and from the data source the rest, up to 100
 - **alert** — messageText, informativeText, alertStyle, showsSuppressionButton,
-  accessoryText
+  accessoryText. An alert made with the old `alertWithMessageText:defaultButton:...`
+  factory (FCP still uses it) returns 1 for its default button and 0 for the alternate:
+  `returnCode` is what `runModal` returns, whichever kind it is.
 - **unreadable** — SwiftUI content, which SpliceKit cannot read as text: look at the image
 - **imagePath** (with `image=True`) — the PNG, also returned inline by the MCP tool
 
-The MCP tool heads the JSON with a summary you can act on:
+The MCP tool heads the JSON with a summary you can act on: each pop-up's text, a list or
+text view it shows (FCP names the affected clips or effects there), its checkboxes and its
+numbered buttons. A titled window is named by its title:
 
 ```
-[dialog_index 0] modal: "_stab test v3" has background tasks that are not yet complete.
+[dialog_index 0] modal: “_stab test v4” has background tasks that are not yet complete.
   If you continue, these effects may be missing or have reduced quality:
   Stabilization
   buttons: 0 "Continue" (default); 1 "Cancel" (cancel)
+[dialog_index 1] modal "Open Library": Which library do you want to import ... into?
+  text: Select a library from the list of recent libraries. ...
+  buttons: 0 "Choose" (default, disabled); 1 "Cancel" (cancel); 2 "Locate…"; 3 "New…"
 ```
+
+The picture comes from the window server when it will give one (Screen Recording
+permission for Final Cut Pro), else from drawing the pop-up's views onto its own background
+colour; either way it shows the text and buttons as drawn.
 
 When Final Cut Pro's main thread does not answer within 3 s (a long import's progress
 sheet), `detect_dialog` answers from the window server instead: `mainThreadBusy: true`,
@@ -142,6 +154,13 @@ The answer reports what was pressed (`clicked`, `index`, `returnCode` for an ale
 Continue on an export alert closes the alert and changes nothing in the project: that is
 `dialogClosed: true, documentChanged: false`, a success. If the click opened another
 pop-up, the NOTE line at the top of the answer names it.
+
+The button is pressed on Final Cut Pro's main thread just after the call has found it, not
+inside that call. A button whose action opens another modal window (New… opens a Save
+panel, Next… on the Export panel a Save sheet) runs that window's modal loop; pressed
+inside the call, it held the bridge until the new window closed. Now the click returns
+within about 2 s (`dialogClosed: false` and a note when the pop-up stays under the new
+one), and `detect_dialog()` shows what opened.
 
 ---
 
@@ -191,8 +210,10 @@ no Cancel button is left open and the error lists its buttons: choose one and pr
 
 ### What SpliceKit cannot answer
 
-- **Save/Open file panels** run out of process: they can be cancelled, not confirmed. Use a
-  tool that takes an explicit path instead.
+- **Save/Open file panels** run out of process: they can be cancelled, not confirmed. The
+  NOTE line and `detect_dialog` say so ("a save panel for "_stab test": only cancelling it
+  works from here") instead of listing no buttons. Use a tool that takes an explicit path
+  instead (`batch_export(folder=...)`, `export_xml(path=...)`).
 - **macOS's own prompts** (privacy permissions, "Final Cut Pro quit unexpectedly",
   Gatekeeper) belong to other processes and are invisible to the bridge.
 
@@ -253,29 +274,37 @@ click_dialog_button(button="Cancel")
 
 Shown when you share or export a project while a background job it needs (Stabilization,
 optical-flow retiming) is still running. It is Final Cut Pro's own alert (Flexo's
-`FFTranscodeMissingOpticalFlow*` strings):
+`FFTranscodeMissingOpticalFlow*` strings). `-[FFSequenceExporter
+queueShareOperationsForBatches:addToTheater:]` shows it: it first puts up a "Preparing media
+for share…" progress sheet and waits a while for the jobs, then, if they are still running,
+runs the alert app-modally (`-[NSAlert runModal]`; it is not a sheet). Cancel cancels the
+queued share; Continue queues it.
 
 > **"<project>" has background tasks that are not yet complete.**
 > If you continue, these effects may be missing or have reduced quality:
 > Stabilization
 > [Cancel] [Continue]
 
-`share_project` returns before the alert appears, so the next call carries the NOTE line.
+FCP queues the share after its Save panel, so with `share_project` the alert comes only
+after someone saves at the Mac. `batch_export(folder=...)` queues the share itself, with no
+panel, and meets the alert inside its own call: that call waits, and `detect_dialog` (which
+answers from outside the main thread) reads the alert.
 
 ```python
-share_project("Export File")
-detect_dialog()                          # message, the effects named, 0 "Continue" (default), 1 "Cancel"
-click_dialog_button(button="Cancel")     # wait for the background task, export later
+batch_export(folder="~/Movies/out")      # waits while the alert is up
+detect_dialog()                          # the message, the effects named, 0 "Continue" (default), 1 "Cancel"
+click_dialog_button(button="Cancel")     # returnCode 0: the share is cancelled, nothing is written
 # or
-click_dialog_button(button="Continue")   # export now; FCP then opens its export sheet
-dismiss_dialog()                         # ...which can be cancelled like any sheet
+click_dialog_button(button="Continue")   # returnCode 1: the share is queued and the file written
 ```
 
 Wait for the job (FCP's Background Tasks window) and share again for a full-quality export;
 Continue exports without the unfinished effect, or with it at reduced quality.
 
-Which Flexo method shows this alert, and whether as an app-modal alert or a sheet, is not
-yet confirmed live; the tools read and answer it either way.
+Confirmed live on Final Cut Pro 13.0: the caller (the share path runs
+`-[FFShareHelper _shareToDestination:isDefault:]` → `-[FFSequenceExporter
+shareToDestination:parentWindow:]` → `queueShareOperationsForBatches:addToTheater:` →
+`-[NSAlert runModal]`), both answers, and the refusal and NOTE line while it is up.
 
 ### Save Changes Dialog
 

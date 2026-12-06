@@ -93,6 +93,17 @@ class PendingDialogNoteTests(unittest.TestCase):
         self._stub(lambda m, p: {"ok": True, "pendingDialog": {**PENDING, "dialogCount": 2}})
         self.assertIn("(2 pop-ups are open)", self.module.get_playhead_position())
 
+    def test_note_for_a_save_panel_says_only_cancel_works(self):
+        pending = {"type": "sheet", "title": "Save", "message": "Save", "buttons": [], "isFilePanel": True,
+                   "panelKind": "save", "nameField": "_stab test.mov", "dialogCount": 2,
+                   "text": '"Save" — a save panel for "_stab test.mov": only cancelling it works from here '
+                           "(dismiss_dialog()); saving or opening needs a person at the Mac"}
+        self._stub(lambda m, p: {"ok": True, "pendingDialog": pending})
+        first = self.module.get_playhead_position().splitlines()[0]
+        self.assertIn("a save panel", first)
+        self.assertIn("dismiss_dialog() cancels it", first)
+        self.assertNotIn("click_dialog_button", first)
+
     def test_detect_dialog_gets_no_note(self):
         self._stub(lambda m, p: {"hasDialog": True, "dialogCount": 1, "dialogs": [DIALOG],
                                   "pendingDialog": PENDING})
@@ -140,6 +151,13 @@ class PendingDialogNoteTests(unittest.TestCase):
         self.assertNotIn("{'", text)   # not a dict dump
 
 
+    def test_a_plain_error_reads_as_its_message(self):
+        self._stub(lambda m, p: {"error": {"code": -32000,
+                                           "message": "No dialog found: Final Cut Pro is not showing a pop-up"}})
+        self.assertEqual(self.module.click_dialog_button(index=1),
+                         "Error: No dialog found: Final Cut Pro is not showing a pop-up")
+
+
 class DialogToolTests(FakeBridgeMixin, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -152,6 +170,39 @@ class DialogToolTests(FakeBridgeMixin, unittest.TestCase):
         self.assertIn(f"[dialog_index 0] modal: {MESSAGE}", head)
         self.assertIn("Stabilization", head)
         self.assertIn('0 "Continue" (default); 1 "Cancel" (cancel)', head)
+
+    def test_detect_headline_has_the_list_and_checkboxes(self):
+        dialog = {**DIALOG,
+                  "textViews": [{"index": 0, "text": "Clip A.mov\nClip B.mov"}],
+                  "tables": [{"rows": ["Stabilization", "Optical Flow"]}],
+                  "checkboxes": [{"index": 0, "title": "Don't ask again", "checked": False}]}
+        self._install_bridge({"hasDialog": True, "dialogCount": 1, "dialogs": [dialog]})
+        head = self.module.detect_dialog().split("\n\n", 1)[0]
+        self.assertIn("text: Clip A.mov", head)
+        self.assertIn("Clip B.mov", head)
+        self.assertIn("list: Stabilization; Optical Flow", head)
+        self.assertIn('checkboxes: 0 "Don\'t ask again" (off)', head)
+
+    def test_detect_headline_names_a_titled_window(self):
+        dialog = {**DIALOG, "type": "sheet", "title": "Export File", "message": "Export File",
+                  "informativeText": ""}
+        panel = {**DIALOG, "index": 1, "title": "Open Library", "message": "Which library?",
+                 "informativeText": ""}
+        self._install_bridge({"hasDialog": True, "dialogCount": 2, "dialogs": [dialog, panel]})
+        head = self.module.detect_dialog().split("\n\n", 1)[0]
+        self.assertIn("[dialog_index 0] sheet: Export File", head)
+        self.assertIn('[dialog_index 1] modal "Open Library": Which library?', head)
+
+    def test_detect_headline_drops_blank_lines_and_explains_file_panels(self):
+        alert = {**DIALOG, "informativeText": "If you continue, these effects may be missing: \n\nStabilization"}
+        panel = {"index": 1, "type": "sheet", "title": "Save", "message": "", "buttons": [],
+                 "isFilePanel": True, "panelKind": "save", "nameField": "out.mov",
+                 "directoryPath": "/Users/x/Movies"}
+        self._install_bridge({"hasDialog": True, "dialogCount": 2, "dialogs": [alert, panel]})
+        head = self.module.detect_dialog().split("\n\n", 1)[0]
+        self.assertIn("may be missing:\n  Stabilization", head)
+        self.assertIn('a save panel for "out.mov" in /Users/x/Movies', head)
+        self.assertIn("dismiss_dialog() cancels it", head)
 
     def test_detect_without_a_pop_up(self):
         self._install_bridge({"hasDialog": False, "dialogCount": 0, "dialogs": []})
