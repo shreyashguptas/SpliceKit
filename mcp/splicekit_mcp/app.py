@@ -32,6 +32,10 @@ CHECK the edit after each pass, before reporting it done: check_timeline() (or s
   end_seconds) finds flash frames, gaps, disabled clips, missing media files, words cut by an edit
   point (with a ready transcript) and straight audio cuts, from the timeline data (no rendering),
   each with timecode, handles and the SpliceKit tool that fixes it. Read-only.
+REVIEW a stretch as a viewer gets it: review_range(start_seconds, end_seconds) -- the clips and
+  words there, a scopes reading of frames FCP renders, the range's sound rendered by FCP and
+  measured (LUFS, true peak, jumps) and check_timeline's findings, in one call. Read-only (the
+  playhead is put back, the render removed). Use it after each pass.
 HEAR it: get_audio_levels(handle) (its primary-storyline neighbours come along, summary only, so
   the cuts on both sides are compared), get_audio_levels(start_seconds, end_seconds), or no
   arguments for every clip with audio (first 100): SpliceKit's measurement of each clip's source
@@ -43,7 +47,9 @@ LOUDNESS of a mixed file (an export of the timeline or of a range, or role stems
   measure_loudness(path) -- EBU R128 integrated LUFS against a target (default -14, YouTube),
   true peak, LRA, short-term curve, and flags with times for clipping (> -1 dBTP) and level
   jumps; measure_loudness(path, voice_path=..., music_path=...) adds the voice-minus-music gap
-  and where the music comes within 10 LU of the voice. Reads files only, not FCP. Read-only.
+  and where the music comes within 10 LU of the voice. measure_loudness(from_timeline=True,
+  start_seconds=, end_seconds=) has FCP render the timeline (or a range) and measures that, the
+  mix as it plays with volume, fades and effects. Read-only.
 FIND THE BEATS of the music: get_beat_grid() (or a handle, or start_seconds/end_seconds): Final
   Cut Pro's own beat map for each song on the timeline, every beat, bar (downbeat) and section in
   timeline seconds plus the tempo, read fresh on every call. Cut B-roll on downbeats and change
@@ -114,8 +120,12 @@ AUDIO: get_audio_levels first (where is it loud, silent, at full scale; which cu
 SPEECH / TEXT-BASED EDITING (SpliceKit's Text-Based Editor, not FCP's Transcribe to Captions):
   open_transcript (timeline, or file_url = a path or file:// URL; primary_storyline_only;
   clips with no audio track or muted are skipped and listed; the Transcript Editor stays
-  closed unless the user asks to see it: show=True), get_transcript (one page of words:
-  start_seconds/end_seconds, offset/limit, fields, words_only), search_transcript, delete_transcript_words,
+  closed unless the user asks to see it: show=True; wait=True returns when it is ready; word
+  edges are refined onto the audio by default, alignment="none" keeps the engine's; verbatim=True
+  keeps "um", repeats and restarts), get_transcript (one page of words:
+  start_seconds/end_seconds, offset/limit, fields, words_only; "voice with no words" warnings
+  mark a restart or a dropped word), search_transcript,
+  delete_transcript_words (pad_ms=40, snap="silence" cuts in the pause, never into a kept word),
   move_transcript_words, delete_transcript_silences, set_transcript_speaker,
   set_silence_threshold. Captions: open_captions, set_caption_style, set_caption_grouping,
   generate_captions, verify_captions, generate_native_captions, remove_captions,
@@ -129,9 +139,14 @@ SCENES, BEATS, WHOLE EDITS: detect_scene_changes() lists the cuts (read-only), t
   trim_clips_to_beats; import_srt_as_markers; generate_fcpxml + import_fcpxml (xml, or path= a
   .fcpxml on this Mac; runs as a job, import_fcpxml_status(job_id) while FCP imports remote media;
   never re-import a running job); build_song_cut / assemble_random_clips_to_song_beats (beat-synced cuts).
-EXPORT / EXCHANGE: export_xml, export_otio / import_otio (.otio, .fcpxml, .edl, .aaf),
-  share_project, batch_export, export_captions_srt / export_captions_txt.
-PROJECTS / LIBRARY / BROWSER: open_project, create_project, create_event, create_library,
+EXPORT / EXCHANGE: export_range(start_seconds, end_seconds, kind="audio"|"video"|"both") renders
+  a range of the timeline to a file through FCP's Export File, silently, with no dialog and no
+  change to the user's share destinations; it waits up to wait_seconds, else returns a job id for
+  export_status(job_id). batch_export (every clip as its own file) also returns a job id.
+  export_xml, export_otio / import_otio (.otio, .fcpxml, .edl, .aaf), share_project,
+  export_captions_srt / export_captions_txt.
+PROJECTS / LIBRARY / BROWSER: open_project, create_project, rename_project, rename_clip (timeline
+  or browser clip by handle; one undo step each), create_event, create_library,
   get_active_libraries, browser_list_clips, import_media, dual_timeline_* (a second timeline
   window). Organise source clips by handle: add_keywords, remove_keywords, set_rating
   (favorite / reject / none, whole clip or a range), set_clip_notes; find them with browser_search.
