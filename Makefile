@@ -62,6 +62,7 @@ plist_set = /usr/libexec/PlistBuddy -c "Set :$(1) '$(2)'" "$(MODDED_APP)/Content
 SILENCE_DETECTOR = $(BUILD_DIR)/silence-detector
 STRUCTURE_ANALYZER = $(BUILD_DIR)/structure-analyzer
 AUDIO_LEVELS = $(BUILD_DIR)/audio-levels
+LOUDNESS = $(BUILD_DIR)/loudness
 BEAT_DETECTOR = $(BUILD_DIR)/beat-detector
 TOOLS_DIR = $(HOME)/Applications/SpliceKit/tools
 # Transcription helpers (Parakeet for the transcript panel, Whisper for the
@@ -141,7 +142,7 @@ all: $(OUTPUT)
 symbols: $(DSYM)
 
 # The @: recipes keep make from printing "Nothing to be done for 'tools'" on every deploy.
-tools: $(SILENCE_DETECTOR) $(STRUCTURE_ANALYZER) $(AUDIO_LEVELS) $(BEAT_DETECTOR)
+tools: $(SILENCE_DETECTOR) $(STRUCTURE_ANALYZER) $(AUDIO_LEVELS) $(LOUDNESS) $(BEAT_DETECTOR)
 	@:
 
 # ---------------------------------------------------------------------------
@@ -305,6 +306,13 @@ $(AUDIO_LEVELS): helpers/audio-levels.swift | $(BUILD_DIR)
 	@codesign --force --sign - $(AUDIO_LEVELS) >/dev/null 2>&1 || true
 	@echo "Built: $(AUDIO_LEVELS)"
 
+# EBU R128 loudness of an audio file (the MCP server's measure_loudness runs it).
+$(LOUDNESS): helpers/loudness.swift | $(BUILD_DIR)
+	@echo "  SWIFT  helpers/loudness.swift"
+	$(Q)swiftc -O -suppress-warnings -o $(LOUDNESS) helpers/loudness.swift
+	@codesign --force --sign - $(LOUDNESS) >/dev/null 2>&1 || true
+	@echo "Built: $(LOUDNESS)"
+
 # Lua static library — compiled as C (no -fobjc-arc)
 $(BUILD_DIR)/lua/%.o: $(LUA_DIR)/%.c | $(BUILD_DIR)/lua
 	@echo "  CC  $<"
@@ -406,7 +414,7 @@ deploy: $(OUTPUT)
 	@# Helper CLIs. The dylib looks in the framework's Resources first.
 	@mkdir -p "$(TOOLS_DIR)"
 	@$(MAKE) --no-print-directory url-import-tools
-	@for h in silence-detector structure-analyzer audio-levels beat-detector; do \
+	@for h in silence-detector structure-analyzer audio-levels loudness beat-detector; do \
 		cp "$(BUILD_DIR)/$$h" "$(TOOLS_DIR)/$$h" 2>/dev/null || true; \
 	done
 	@for h in silence-detector audio-levels beat-detector; do \

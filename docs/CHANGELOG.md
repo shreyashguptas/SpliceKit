@@ -8,6 +8,17 @@ that this fork has removed.
 
 ## [Unreleased]
 
+### Loudness of a mix: `measure_loudness`
+- **EBU R128 / ITU-R BS.1770-4 loudness of any audio file**: integrated LUFS against a target
+  (default -14, YouTube), true peak (4x oversampled), loudness range (LRA), short-term and
+  momentary maxima and a short-term curve, from a new `loudness` helper
+  (`helpers/loudness.swift`, built by `make tools`). The Tech 3341 tones read -23.0 / -33.0 LUFS
+  and the results match ffmpeg's `ebur128` within 0.3 LU.
+- **Flags with times**: clipping (true peak over -1 dBTP), level jumps (short-term loudness
+  moving over 6 LU within 400 ms) and the whole mix off target. Given a voice stem and a
+  music stem, the voice-minus-music gap while the voice speaks, and where the music comes
+  within 10 LU of it.
+
 ### Final Cut Pro's pop-ups: noticed, read in full, pictured, answered as chosen
 - **You hear about a pop-up on the next call.** While Final Cut Pro shows an alert, sheet or
   modal window, every answer carries `pendingDialog` and every MCP tool's answer names the

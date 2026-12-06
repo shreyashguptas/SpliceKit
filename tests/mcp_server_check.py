@@ -434,6 +434,7 @@ def overrides(workdir: Path) -> dict[str, dict]:
         # file when it is installed; a path that does not exist makes them fail fast
         # without analysing anything.
         "detect_beats": {"file_path": str(workdir / "missing.wav")},
+        "measure_loudness": {"path": str(workdir / "missing.wav")},
         "analyze_song_structure": {"file_path": str(workdir / "missing.wav")},
         "beat_sync_blade": {"file_path": str(workdir / "missing.wav")},
         "song_structure_blocks": {"file_path": str(workdir / "missing.wav")},
@@ -453,6 +454,7 @@ NO_BRIDGE_OK = {
     "import_otio": "missing .otio path returns an error before the bridge is contacted",
     "export_otio": "missing bridge export path returns an error before OTIO write",
     "detect_beats": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
+    "measure_loudness": "measures a file on disk with the local loudness helper; it never talks to the bridge by design",
     "analyze_song_structure": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
     "beat_sync_blade": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
     "song_structure_blocks": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",

@@ -35,6 +35,11 @@ HEAR it: get_audio_levels(handle) (its primary-storyline neighbours come along, 
   silence at each clip's start and end, slices at full scale, and the level jump at each straight
   cut between two analysed primary-storyline clips. Not FCP's audio meters or waveforms: FCP's
   volume, fades, effects, retiming and the mix of all concurrent clips are not applied. Read-only.
+LOUDNESS of a mixed file (an export of the timeline or of a range, or role stems):
+  measure_loudness(path) -- EBU R128 integrated LUFS against a target (default -14, YouTube),
+  true peak, LRA, short-term curve, and flags with times for clipping (> -1 dBTP) and level
+  jumps; measure_loudness(path, voice_path=..., music_path=...) adds the voice-minus-music gap
+  and where the music comes within 10 LU of the voice. Reads files only, not FCP. Read-only.
 FIND THE BEATS of the music: get_beat_grid() (or a handle, or start_seconds/end_seconds): Final
   Cut Pro's own beat map for each song on the timeline, every beat, bar (downbeat) and section in
   timeline seconds plus the tempo, read fresh on every call. Cut B-roll on downbeats and change

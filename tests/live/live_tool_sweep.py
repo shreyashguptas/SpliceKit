@@ -517,6 +517,8 @@ CASES.update({
     "get_beat_grid": read(expect=r"beat map"),
     "detect_beats": Case(args={"file_path": "$AUDIO_FILE", "limit": 8},
                          kind="read", timeout=180),
+    # Reads a file on disk with the loudness helper; no bridge call.
+    "measure_loudness": Case(args={"path": "$AUDIO_FILE"}, kind="read", timeout=180),
     "analyze_song_structure": Case(args={"file_path": "$AUDIO_FILE"},
                                    kind="read", timeout=180),
     # It shows the Sections bar over the timeline; leaving it up made every later

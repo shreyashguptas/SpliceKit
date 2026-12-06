@@ -259,6 +259,38 @@ single source file; both are listed as skipped. A harsh audio cut: read the outg
 read again. `slice`, `edge window`, `jump` and the sparkline are SpliceKit bookkeeping, not FCP
 terms. Raw RPC: `timeline.getAudioLevels`.
 
+### Measure the loudness of a mix (EBU R128)
+```
+measure_loudness(path="/tmp/mix.wav")                         # integrated LUFS vs -14 (YouTube), true peak, LRA, flags
+measure_loudness(path="/tmp/mix.wav", target_lufs=-23)        # EBU R128 broadcast target
+measure_loudness(path="/tmp/mix.wav", start_seconds=30, end_seconds=90)   # one range of the file
+measure_loudness(path="", voice_path="/tmp/dialogue.wav", music_path="/tmp/music.wav")
+                                                              # voice-minus-music gap of two role stems
+measure_loudness(path="/tmp/mix.wav", voice_path=..., music_path=..., min_voice_gap_lu=12, detail="full")
+```
+EBU R128 loudness of an audio or media file on disk, per ITU-R BS.1770-4: integrated loudness
+(K-weighted, gated at -70 LUFS and 10 LU below), loudness range (LRA, EBU Tech 3342), short-term
+(3 s) and momentary (400 ms) maxima, true peak (dBTP, 4x oversampled below 96 kHz) and sample peak,
+and a short-term loudness curve (a sparkline; `detail="full"` adds the curve, at most 600 points,
+and every flagged range as JSON). Flags, with times in file seconds: **clipping** (true peak above
+-1 dBTP), **level jumps** (short-term loudness moving more than 6 LU within 400 ms, with the 3 s
+before and after; not where the quieter side is below -50 LUFS) and the **whole mix off target**
+(more than 1 LU from `target_lufs`). With `voice_path` and `music_path` (two stems of the same
+range, e.g. the dialogue and music roles exported separately) it reports the gap in LU wherever
+the voice speaks (its momentary loudness within 15 LU of its integrated loudness), each stem
+measured over the speech in the 3 s around that moment, with the minimum, the median and the
+ranges where the music comes within `min_voice_gap_lu` (default 10) of the voice.
+
+It reads files only and never talks to Final Cut Pro: export the timeline (or a range of it, by
+roles for stems) and measure the file. The measurement runs in SpliceKit's `loudness` helper
+(`helpers/loudness.swift`, built by `make tools` into `build/loudness`; `make deploy` copies it to
+`~/Applications/SpliceKit/tools`). The server looks in `$SPLICEKIT_TOOLS_DIR` first, then
+`build/`, `~/Applications/SpliceKit/tools` and `~/Library/Application Support/SpliceKit/tools`.
+A mono file is one channel, as BS.1770 and ffmpeg's `ebur128` read it (3 LU below the same
+signal on both channels of a stereo file). The 1 kHz EBU Tech 3341 tones read -23.0 and
+-33.0 LUFS, and the results agree with ffmpeg's `ebur128` within 0.3 LU (`tests/test_loudness.py`).
+Read-only.
+
 ---
 
 ## Playhead, selection and range
