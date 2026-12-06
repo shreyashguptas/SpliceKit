@@ -783,11 +783,14 @@ open_transcript(force_retranscribe=True)       # discard cache and re-transcribe
 open_transcript(primary_storyline_only=True)   # leave connected clips (B-roll, music) out; remembered
 open_transcript(show=True)                     # also open the Transcript Editor (it stays closed otherwise)
 open_transcript(wait=True)                     # return when it is ready (timeout_seconds=600), no polling
+open_transcript(alignment="none")              # keep the engine's word times (default "refine": snapped to the audio)
+open_transcript(verbatim=True)                 # word for word: keep um/uh, repeats, restarts (Whisper, Parakeet)
 get_transcript()                               # first 1000 words + silences; status, skipped clips, progress
 get_transcript(start_seconds=60, end_seconds=120, fields="text,startTime,endTime", words_only=True)
 get_transcript(offset=1000)                    # next page (the answer says where the next page starts)
 get_transcript(path="~/t.json")                # every word to a file (JSON for .json, else text); short answer
 delete_transcript_words(start_index=5, count=3) # delete words 5-7 (removes video segment)
+delete_transcript_words(start_index=5, count=3, pad_ms=40, snap="silence")  # cut in the pause, 40 ms clear of the neighbours
 move_transcript_words(start_index=10, count=2, dest_index=3) # reorder clips
 search_transcript("hello")                     # search for text in transcript
 search_transcript("pauses")                    # find all silences/pauses
@@ -797,6 +800,21 @@ set_transcript_speaker(start_index=0, count=50, speaker="Host")  # label speaker
 set_silence_threshold(threshold=0.5)           # recompute silences immediately (no re-transcription)
 close_transcript()                             # close the Transcript Editor
 ```
+
+Word edges are refined after every engine by default (`alignment="refine"`): the `word-aligner`
+helper (no speech model, nothing downloaded) moves each word's start and end onto where the voice
+starts and stops in the audio, within 0.35 s of the engine's time and never across a neighbour,
+with a 20 ms guard so a cut at the edge never clips a consonant. The engines' own times were
+measured up to 0.3 s off. It also reports voice that no word covers (over 0.25 s: a restart or
+word the engine dropped); `get_transcript` lists each as a warning, "voice with no words at
+12.3–12.9 s — a restart or word may be missing", together with how many words moved.
+`alignment="none"` keeps the engine's times. `verbatim=True` prompts Whisper with disfluent text
+and turns its suppression off, and makes Parakeet keep its raw tokens, so "um", repeats and
+restarts stay in the transcript instead of being tidied away. Asking for a setting the current
+transcript was not made with transcribes again. `delete_transcript_words` takes `pad_ms` (keep at
+least that much audio next to the words kept on each side; 0, the default, cuts exactly at the
+word edges as before) and `snap="silence"` (move each cut to the quietest point of the pause,
+within ±`pad_ms` or ±150 ms, never into a kept word); its answer's `cut` gives the times used.
 
 Clips that cannot be transcribed are skipped and listed by `get_transcript` with the reason instead
 of failing the run: no audio track (screen recordings), volume at or below -60 dB (a muted connected

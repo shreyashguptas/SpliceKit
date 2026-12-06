@@ -166,6 +166,40 @@ open_transcript(file_url="/path/to/video.mp4")
 get_transcript()
 ```
 
+### Word timing and verbatim
+
+Every engine's word times are refined against the audio when the run ends
+(`alignment="refine"`, the default). The engines place word edges up to 0.3 s off, which
+made cuts clip the start or end of a word; the `word-aligner` helper fixes that without a
+speech model:
+
+- It reads the audio as 16 kHz mono and measures energy and spectral flux every 10 ms.
+- An adaptive noise floor (a low percentile of the frame energies) with hysteresis marks
+  where the voice is; short bursts next to it (a final "t" or "k") count as voice.
+- Each word's start and end move to the nearest voice onset and offset within ±0.35 s of
+  the engine's time, never past the next or previous word, then a 20 ms guard is added so
+  a cut at the edge keeps the whole word.
+- Voice that no word covers for more than 0.25 s is reported as speech without words:
+  usually a restart or a word the engine dropped.
+
+```python
+open_transcript()                      # refined (the default)
+open_transcript(alignment="none")      # the engine's own times
+get_transcript()                       # "Alignment: refine (... words checked, ... moved ...)"
+                                       # "Warning: voice with no words at 12.3–12.9 s — a restart or word may be missing"
+```
+
+Whisper is trained on tidied transcripts, so it drops "um" and "uh" and merges a restart
+("you can… as soon as you put a filament in") into one clean sentence. For word-for-word
+editing, ask for verbatim:
+
+```python
+open_transcript(verbatim=True)         # Whisper: disfluent prompt, no suppression; Parakeet: raw tokens
+```
+
+Apple Speech and FCP's engine ignore `verbatim` (the answer says so). Asking for an
+`alignment` or `verbatim` setting the current transcript was not made with transcribes again.
+
 ### Via FCP UI
 
 1. Click the Transcript button in FCP's toolbar (or SpliceKit's menu). The Transcript Editor opens
@@ -231,7 +265,21 @@ delete_transcript_words(start_index=5, count=3)
 ```
 
 This removes the video/audio from the timeline and shifts subsequent clips to
-fill the gap (ripple delete behavior). Every transcript edit, from these tools or from the
+fill the gap (ripple delete behavior).
+
+Two options make the cut safer when a word time might still be a little off:
+
+```python
+# Keep at least 40 ms of audio next to the words on each side, and cut in the
+# quietest point of the pause instead of exactly at the word edges
+delete_transcript_words(start_index=5, count=3, pad_ms=40, snap="silence")
+```
+
+- `pad_ms` (default 0, as before): the cut never comes closer than this to the word
+  before or after; if the words left no room for that, the delete is refused.
+- `snap="silence"`: each cut moves to the middle of the pause on its side (from the word
+  times and the detected silences), within ±`pad_ms` (±150 ms when `pad_ms` is 0), never
+  into a kept word. The answer's `cut` lists the start and end used. Every transcript edit, from these tools or from the
 editor's Delete key, drag and buttons, is one undo step.
 
 ### Moving Words (Reordering Clips)
@@ -371,8 +419,11 @@ After searching, you can delete all matching results in one operation using the
 |------|-------------|
 | `open_transcript()` | Transcribe timeline clips (the editor stays closed; `show=True` opens it) |
 | `open_transcript(file_url=...)` | Transcribe a specific file |
+| `open_transcript(alignment="none")` | Keep the engine's word times (default `"refine"`) |
+| `open_transcript(verbatim=True)` | Keep fillers, repeats and restarts (Whisper, Parakeet) |
 | `get_transcript()` | Get words with timestamps, speakers, silences |
 | `delete_transcript_words(start_index, count)` | Delete words (removes video) |
+| `delete_transcript_words(..., pad_ms=40, snap="silence")` | Delete with a margin, cut in the pause |
 | `move_transcript_words(start_index, count, dest_index)` | Reorder clips |
 | `search_transcript(query)` | Search text or filter by "pauses" |
 | `delete_transcript_silences()` | Remove all silences |

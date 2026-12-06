@@ -224,6 +224,10 @@ NSString * const SpliceKitTranscriptVisibilityDidChangeNotification =
         _engine = SpliceKitTranscriptEngineWhisper;
         _whisperModel = @"large-v3"; // large-v3 = highest quality, large-v3-turbo = faster
         _parakeetModelVersion = @"v3"; // v3 = multilingual, v2 = English-optimized
+        // Word edges refined from the audio after every run (tests/test_word_aligner.py:
+        // a 0.15 s median edge error comes down to the 20 ms guard).
+        _alignment = @"refine";
+        _sourceSpeechWithoutWords = [NSMutableArray array];
         [self loadSavedEngineChoice];
         _lastPlayheadHighlightRange = NSMakeRange(NSNotFound, 0);
 
@@ -402,6 +406,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
         [self.mutableSilences removeAllObjects];
         self.fullText = nil;
         self.status = SpliceKitTranscriptStatusIdle;
+        [self forgetAlignment];
         self.lastRestoredSequenceKey = nil;
         if (self.panel) {
             [self rebuildTextView];
@@ -452,6 +457,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
     }
     [self.mutableSilences removeAllObjects];
     self.fullText = nil;
+    [self forgetAlignment];
     self.lastRestoredSequenceKey = nil;
     if (self.status != SpliceKitTranscriptStatusTranscribing) {
         self.status = SpliceKitTranscriptStatusIdle;
@@ -499,6 +505,10 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
     } else if (self.engine == SpliceKitTranscriptEngineWhisper) {
         section[@"whisperModel"] = self.whisperModel ?: @"large-v3";
     }
+    // How the words were made (word-edge refinement, verbatim) and the voiced spans with
+    // no words, in source time.
+    if (self.alignmentReport) section[@"alignment"] = self.alignmentReport;
+    section[@"speechWithoutWords"] = [self speechWithoutWordsSourceDictionaries];
     if (self.fullText.length > 0) {
         section[@"text"] = self.fullText;
     }
@@ -556,6 +566,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
         [self.mutableSilences removeAllObjects];
         self.fullText = nil;
         self.status = SpliceKitTranscriptStatusIdle;
+        [self forgetAlignment];
         self.lastRestoredSequenceKey = sequenceKey;
         if (self.panel) {
             [self rebuildTextView];
@@ -581,6 +592,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
         self.fullText = nil;
         self.status = SpliceKitTranscriptStatusIdle;
         self.errorMessage = nil;
+        [self forgetAlignment];
         self.lastRestoredSequenceKey = sequenceKey;
 
         if (self.panel) {
@@ -643,6 +655,8 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
     if (transcript[@"silenceThreshold"]) self.silenceThreshold = [transcript[@"silenceThreshold"] doubleValue];
     self.speakerDetectionEnabled = [transcript[@"speakerDetectionEnabled"] boolValue];
     self.fullText = [transcript[@"text"] isKindOfClass:[NSString class]] ? transcript[@"text"] : nil;
+    self.alignmentReport = [transcript[@"alignment"] isKindOfClass:[NSDictionary class]] ? transcript[@"alignment"] : nil;
+    [self restoreSpeechWithoutWordsFromDictionaries:transcript[@"speechWithoutWords"]];
     self.status = SpliceKitTranscriptStatusReady;
     self.errorMessage = nil;
     self.lastRestoredSequenceKey = sequenceKey;
@@ -680,6 +694,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
     self.fullText = nil;
     self.status = SpliceKitTranscriptStatusIdle;
     self.errorMessage = nil;
+    [self forgetAlignment];
     self.lastRestoredSequenceKey = nil;
 
     // Remove persisted transcript for current sequence
@@ -1159,6 +1174,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
 - (NSUInteger)beginRun {
     NSUInteger generation = self.runGeneration + 1;
     self.runGeneration = generation;
+    [self forgetAlignment];
     NSTask *previous = self.activeHelperTask;
     self.activeHelperTask = nil;
     @try {
@@ -1283,18 +1299,21 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
                      trimDuration:(trimDuration == HUGE_VAL ? 7200.0 : trimDuration)
                        clipHandle:nil
                        completion:^(NSArray<SpliceKitTranscriptWord *> *words, NSError *error) {
-            dispatch_async(dispatch_get_main_queue(), ^{
+            if (!error) {
+                @synchronized (self.mutableWords) {
+                    [self.mutableWords addObjectsFromArray:words];
+                    for (NSUInteger i = 0; i < self.mutableWords.count; i++) {
+                        self.mutableWords[i].wordIndex = i;
+                    }
+                }
+            }
+            // Refine the word edges from the audio (unless alignment is "none"; nothing to
+            // refine after an error), then finish on the main queue.
+            [self refineWordEdgesForClips:nil then:^{
                 if (error) {
                     [self setErrorState:[NSString stringWithFormat:@"Transcription error: %@",
                         error.localizedDescription]];
                 } else {
-                    @synchronized (self.mutableWords) {
-                        [self.mutableWords addObjectsFromArray:words];
-                        for (NSUInteger i = 0; i < self.mutableWords.count; i++) {
-                            self.mutableWords[i].wordIndex = i;
-                        }
-                    }
-
                     [self detectSilences];
                     [self assignSpeakers];
 
@@ -1317,7 +1336,7 @@ static NSString * const kTranscriptParakeetModelDefaultsKey = @"SpliceKitTranscr
                 [self.spinner stopAnimation:nil];
                 self.progressBar.hidden = YES;
                 self.refreshButton.enabled = YES;
-            });
+            }];
         }];
     }];
 }
@@ -1553,6 +1572,45 @@ static void SpliceKitTranscript_noteRemovedWords(NSMutableDictionary *result, NS
 - (NSDictionary *)deleteWordsFromIndex:(NSUInteger)startIndex count:(NSUInteger)count {
     NSDictionary *refusal = [self refusalWhileTranscribing];
     if (refusal) return refusal;
+    return [self deleteWordsFromIndex:startIndex count:count padMs:0 snap:nil];
+}
+
+// The quietest point known near `edge`, within ±window: the middle of the pause between
+// the two words the edge separates (the point furthest from both), or of a detected
+// silence there, kept inside the window. `edge` itself when neither reaches the window.
+- (double)quietestPointNear:(double)edge window:(double)window
+                    gapFrom:(double)gapStart to:(double)gapEnd {
+    double best = edge;
+    double bestDistance = INFINITY;
+    NSMutableArray<NSArray<NSNumber *> *> *ranges = [NSMutableArray array];
+    if (gapEnd > gapStart) [ranges addObject:@[@(gapStart), @(gapEnd)]];
+    for (SpliceKitTranscriptSilence *silence in [self.mutableSilences copy]) {
+        if (silence.endTime <= edge - window || silence.startTime >= edge + window) continue;
+        [ranges addObject:@[@(silence.startTime), @(silence.endTime)]];
+    }
+    for (NSArray<NSNumber *> *range in ranges) {
+        double lo = MAX(range[0].doubleValue, edge - window);
+        double hi = MIN(range[1].doubleValue, edge + window);
+        if (hi < lo) continue;
+        double middle = (range[0].doubleValue + range[1].doubleValue) / 2.0;
+        double point = MIN(MAX(middle, lo), hi);
+        double distance = fabs(point - middle);   // 0 when the middle itself is in reach
+        if (distance < bestDistance) { bestDistance = distance; best = point; }
+    }
+    return best;
+}
+
+- (NSDictionary *)deleteWordsFromIndex:(NSUInteger)startIndex count:(NSUInteger)count
+                                 padMs:(double)padMs snap:(NSString *)snap {
+    NSDictionary *refusal = [self refusalWhileTranscribing];
+    if (refusal) return refusal;
+    if (!(padMs >= 0) || padMs > 2000) {
+        return @{@"error": @"padMs must be between 0 and 2000"};
+    }
+    BOOL snapToSilence = [snap isEqualToString:@"silence"];
+    if (snap.length > 0 && !snapToSilence && ![snap isEqualToString:@"none"]) {
+        return @{@"error": [NSString stringWithFormat:@"snap must be \"silence\" or \"none\", not \"%@\"", snap]};
+    }
     [self ensurePersistedStateLoaded];
     refusal = [self refusalIfTimelineChanged];
     if (refusal) return refusal;
@@ -1570,6 +1628,50 @@ static void SpliceKitTranscript_noteRemovedWords(NSMutableDictionary *result, NS
     SpliceKitTranscriptWord *lastWord = self.mutableWords[startIndex + count - 1];
     double deleteStart = firstWord.startTime;
     double deleteEnd = lastWord.endTime;
+
+    // The words kept on either side: the neighbours in the list from the same media file
+    // (a connected clip's words can sit between them in time order).
+    SpliceKitTranscriptWord *before = nil, *after = nil;
+    @synchronized (self.mutableWords) {
+        for (NSInteger i = (NSInteger)startIndex - 1; i >= 0; i--) {
+            SpliceKitTranscriptWord *w = self.mutableWords[(NSUInteger)i];
+            if ((w.sourceMediaPath ?: @"").length == 0 || [w.sourceMediaPath isEqualToString:firstWord.sourceMediaPath ?: @""]) {
+                before = w;
+                break;
+            }
+        }
+        for (NSUInteger i = startIndex + count; i < self.mutableWords.count; i++) {
+            SpliceKitTranscriptWord *w = self.mutableWords[i];
+            if ((w.sourceMediaPath ?: @"").length == 0 || [w.sourceMediaPath isEqualToString:lastWord.sourceMediaPath ?: @""]) {
+                after = w;
+                break;
+            }
+        }
+    }
+    double pad = padMs / 1000.0;
+    if (snapToSilence) {
+        double window = pad > 0 ? pad : 0.15;
+        deleteStart = [self quietestPointNear:deleteStart window:window
+                                      gapFrom:before ? before.endTime : deleteStart
+                                           to:deleteStart];
+        deleteEnd = [self quietestPointNear:deleteEnd window:window
+                                    gapFrom:deleteEnd
+                                         to:after ? after.startTime : deleteEnd];
+        // Never into the kept words.
+        if (before) deleteStart = MAX(deleteStart, MIN(before.endTime, firstWord.startTime));
+        if (after) deleteEnd = MIN(deleteEnd, MAX(after.startTime, lastWord.endTime));
+    }
+    if (pad > 0) {
+        if (before) deleteStart = MAX(deleteStart, before.endTime + pad);
+        if (after) deleteEnd = MIN(deleteEnd, after.startTime - pad);
+        if (deleteEnd <= deleteStart) {
+            return @{@"error": [NSString stringWithFormat:
+                @"pad_ms %.0f leaves nothing to cut: the words kept on either side end at %.3fs and start at "
+                @"%.3fs, so with that margin the cut would run %.3fs - %.3fs. Use a smaller pad_ms.",
+                padMs, before ? before.endTime : firstWord.startTime, after ? after.startTime : lastWord.endTime,
+                deleteStart, deleteEnd]};
+        }
+    }
     double deletedDuration = deleteEnd - deleteStart;
 
     SpliceKit_log(@"[Transcript] Deleting words %lu-%lu: %.2fs - %.2fs (%.2fs)",
@@ -1582,7 +1684,7 @@ static void SpliceKitTranscript_noteRemovedWords(NSMutableDictionary *result, NS
 
     // The words are placed again from the timeline, so the ones cut out leave the transcript
     // because the timeline no longer plays them.
-    NSUInteger before = self.mutableWords.count;
+    NSUInteger wordCountBefore = self.mutableWords.count;
     if (![self resyncTimestampsFromTimeline]) {
         @synchronized (self.mutableWords) {
             [self.mutableWords removeObjectsInRange:NSMakeRange(startIndex, count)];
@@ -1601,7 +1703,17 @@ static void SpliceKitTranscript_noteRemovedWords(NSMutableDictionary *result, NS
 
     NSMutableDictionary *fullResult = [result mutableCopy];
     fullResult[@"deletedWords"] = @(count);
-    SpliceKitTranscript_noteRemovedWords(fullResult, count, before, self.mutableWords.count);
+    SpliceKitTranscript_noteRemovedWords(fullResult, count, wordCountBefore, self.mutableWords.count);
+    if (pad > 0 || snapToSilence) {
+        fullResult[@"cut"] = @{
+            @"start": @(round(deleteStart * 1000.0) / 1000.0),
+            @"end": @(round(deleteEnd * 1000.0) / 1000.0),
+            @"wordsStart": @(round(firstWord.startTime * 1000.0) / 1000.0),
+            @"wordsEnd": @(round(lastWord.endTime * 1000.0) / 1000.0),
+            @"padMs": @(padMs),
+            @"snap": snapToSilence ? @"silence" : @"none",
+        };
+    }
     return fullResult;
 }
 
@@ -2104,6 +2216,7 @@ static SpliceKitTranscriptWord *SpliceKitTranscript_copyWord(SpliceKitTranscript
         self.wordsNotOnTimeline = offTimeline;
     }
     self.placedTimelineSignature = signature;
+    [self placeSpeechWithoutWordsOnClips:clips frame:frame];
 
     SpliceKit_log(@"[Transcript] Placed %lu words on %lu clips; %lu of the %lu transcribed words are on "
                   @"no clip now (cut, or their clip removed)",
@@ -2348,6 +2461,9 @@ static double SpliceKitTranscript_optDouble(NSDictionary *opts, NSString *key, d
         state[@"whisperModel"] = self.whisperModel ?: @"large-v3";
     }
     if (self.cliEngineNotice.length > 0) state[@"engineNotice"] = self.cliEngineNotice;
+    // Word-edge refinement and verbatim for the words listed, and the voiced spans with no
+    // words (each with its warning), in the window.
+    [self addAlignmentStateTo:state windowStart:windowStart windowEnd:windowEnd];
     state[@"speakerDetectionAvailable"] = @(SpliceKitTranscript_isSpeakerDiarizationAvailable());
     state[@"speakerDetectionEnabled"] = @(self.speakerDetectionEnabled);
 

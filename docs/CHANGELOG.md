@@ -19,6 +19,23 @@ that this fork has removed.
   music stem, the voice-minus-music gap while the voice speaks, and where the music comes
   within 10 LU of it.
 
+### Transcript words start and end where they are spoken
+- **Word edges are refined against the audio after every engine** (`open_transcript(alignment=
+  "refine")`, the default). The engines' word times were up to 0.3 s off, so a cut at a word
+  clipped it. A new model-free helper, `word-aligner` (energy and spectral flux every 10 ms,
+  an adaptive noise floor with hysteresis), moves each start and end onto the voice within
+  ±0.35 s, never across a neighbour, plus a 20 ms guard. On the offline benchmark (`say`
+  words, edges moved up to ±0.3 s) the median edge error fell from 152 ms to 22 ms and the
+  worst from 299 ms to 31 ms. `alignment="none"` keeps the engine's times.
+- **Voice with no words is reported.** `get_transcript` warns "voice with no words at
+  12.3–12.9 s — a restart or word may be missing" for every voiced span over 0.25 s that no
+  word covers, such as a restart Whisper merged away.
+- **`open_transcript(verbatim=True)`** keeps fillers, repeats and restarts: Whisper is
+  prompted with disfluent text and suppresses nothing, Parakeet keeps its raw tokens. Off by
+  default; rebuild the transcriber helpers (`make transcribers`) to use it.
+- **Safer cuts:** `delete_transcript_words(pad_ms=, snap="silence")` keeps a margin next to the
+  words kept and cuts in the quietest point of the pause. Defaults cut as before.
+
 ### Final Cut Pro's pop-ups: noticed, read in full, pictured, answered as chosen
 - **You hear about a pop-up on the next call.** While Final Cut Pro shows an alert, sheet or
   modal window, every answer carries `pendingDialog` and every MCP tool's answer names the

@@ -99,10 +99,10 @@ SK_RPC("effects.list", SpliceKit_handleEffectList, @"safe", @"List all effects o
 SK_RPC("effects.getClipEffects", SpliceKit_handleGetClipEffects, @"safe", @"Effects on selected clip with handles.")
 
 // transcript.* namespace
-SK_RPC("transcript.open", SpliceKit_handleTranscriptOpen, @"destructive", @"Transcribe timeline or file (long-running).")
+SK_RPC("transcript.open", SpliceKit_handleTranscriptOpen, @"destructive", @"Transcribe timeline or file (long-running); word edges refined from the audio unless alignment is none.")
 SK_RPC("transcript.close", SpliceKit_handleTranscriptClose, @"state_dependent", @"Close transcript panel.")
 SK_RPC("transcript.getState", SpliceKit_handleTranscriptGetState, @"safe", @"Read transcript words/silences/speakers.")
-SK_RPC("transcript.deleteWords", SpliceKit_handleTranscriptDeleteWords, @"destructive", @"Delete timeline segments by word range.")
+SK_RPC("transcript.deleteWords", SpliceKit_handleTranscriptDeleteWords, @"destructive", @"Delete timeline segments by word range (padMs and snap for cuts that never clip a neighbour).")
 SK_RPC("transcript.moveWords", SpliceKit_handleTranscriptMoveWords, @"destructive", @"Reorder timeline segments.")
 SK_RPC("transcript.search", SpliceKit_handleTranscriptSearch, @"safe", @"Search transcript text.")
 SK_RPC("transcript.deleteSilences", SpliceKit_handleTranscriptDeleteSilences, @"destructive", @"Ripple-delete pauses.")

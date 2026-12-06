@@ -154,6 +154,14 @@ DESCRIBED: dict[str, dict[str, str]] = {
         "primaryStorylineOnly": "bool: transcribe only the primary storyline (connected clips left out); remembered",
         "show": "bool: also open the Transcript Editor in FCP's main window (default: it stays closed)",
         "timelineStart": "number: file mode, timeline seconds the file's first word is shifted to",
+        "alignment": 'string: "refine" (default: word edges moved onto the speech in the audio) or "none" (the engine\'s times); remembered',
+        "verbatim": "bool: word for word, keeping restarts, repeats and fillers (Whisper, Parakeet); remembered",
+    },
+    "transcript.deleteWords": {
+        "startIndex": "int: index of the first word to delete",
+        "count": "int: how many consecutive words",
+        "padMs": "number: keep at least this much audio (ms) after the word before and before the word after (default 0)",
+        "snap": 'string: "silence" moves each cut to the quietest point near its edge; "none" (default)',
     },
     "transcript.getState": {
         "wordsOnly": "bool: words and counts only (no text, silences or gap histogram)",

@@ -50,6 +50,26 @@ NSDictionary *SpliceKit_handleTranscriptOpen(NSDictionary *params) {
     }
     __block BOOL forceRetranscribe = [params[@"forceRetranscribe"] boolValue];
     id primaryOnlyParam = params[@"primaryStorylineOnly"];
+    // Word-edge refinement ("refine", the default, or "none") and word-for-word mode.
+    // Both are remembered for later runs; asking for a setting the transcript in memory
+    // was not made with transcribes again.
+    NSString *alignment = nil;
+    id alignmentParam = params[@"alignment"];
+    if ([alignmentParam isKindOfClass:[NSString class]] && [alignmentParam length] > 0) {
+        alignment = [[alignmentParam lowercaseString] stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]];
+        if ([alignment isEqualToString:@"off"]) alignment = @"none";
+        if (![alignment isEqualToString:@"refine"] && ![alignment isEqualToString:@"none"]) {
+            return @{@"error": [NSString stringWithFormat:
+                @"alignment must be \"refine\" (word edges moved onto the speech in the audio, the default) "
+                @"or \"none\" (the engine's times), not \"%@\"", alignmentParam]};
+        }
+    } else if (alignmentParam && ![alignmentParam isKindOfClass:[NSNull class]] &&
+               !([alignmentParam isKindOfClass:[NSString class]] && [alignmentParam length] == 0)) {
+        return @{@"error": @"alignment must be a string: \"refine\" or \"none\""};
+    }
+    id verbatimParam = params[@"verbatim"];
+    BOOL verbatimGiven = [verbatimParam respondsToSelector:@selector(boolValue)];
     // The editor opens only when the user clicks its toolbar button, or when asked here:
     // work done over MCP never pops it open in the middle of their edit.
     BOOL show = [params[@"show"] respondsToSelector:@selector(boolValue)] && [params[@"show"] boolValue];
@@ -65,6 +85,19 @@ NSDictionary *SpliceKit_handleTranscriptOpen(NSDictionary *params) {
             // the one made with the other setting.
             if (primaryOnly != panel.primaryStorylineOnly) forceRetranscribe = YES;
             panel.primaryStorylineOnly = primaryOnly;
+        }
+        // The settings the words in memory were made with (none recorded: made before
+        // word-edge refinement and verbatim mode existed).
+        NSDictionary *made = panel.alignmentReport;
+        if (alignment) {
+            NSString *madeWith = [made[@"mode"] isKindOfClass:[NSString class]] ? made[@"mode"] : @"none";
+            if (panel.words.count > 0 && ![madeWith isEqualToString:alignment]) forceRetranscribe = YES;
+            panel.alignment = alignment;
+        }
+        if (verbatimGiven) {
+            BOOL verbatim = [verbatimParam boolValue];
+            if (panel.words.count > 0 && [made[@"verbatim"] boolValue] != verbatim) forceRetranscribe = YES;
+            panel.verbatim = verbatim;
         }
         // Coming back from a file transcript to the timeline: forget the file's
         // words so the timeline's own transcript is restored (or made).
@@ -95,12 +128,16 @@ NSDictionary *SpliceKit_handleTranscriptOpen(NSDictionary *params) {
     NSString *panelState = show
         ? @"Transcript Editor opened in FCP's main window."
         : @"Transcript loaded; the Transcript Editor stays closed (the user opens it from its toolbar button, or pass show).";
+    SpliceKitTranscriptPanel *panel = [SpliceKitTranscriptPanel sharedPanel];
+    NSString *alignmentNow = [panel.alignment isEqualToString:@"none"] ? @"none" : @"refine";
     if (startedTranscription) {
         return @{
             @"status": @"ok",
             @"message": [panelState stringByAppendingString:@" Transcription started. Use transcript.getState to check progress."],
             @"transcriptionStarted": @YES,
             @"editorOpen": @(show),
+            @"alignment": alignmentNow,
+            @"verbatim": @(panel.verbatim),
         };
     }
     if (alreadyTranscribing) {
@@ -142,9 +179,17 @@ NSDictionary *SpliceKit_handleTranscriptDeleteWords(NSDictionary *params) {
     NSUInteger startIndex = [params[@"startIndex"] unsignedIntegerValue];
     NSUInteger count = [params[@"count"] unsignedIntegerValue];
     if (count == 0) return @{@"error": @"count must be > 0"};
+    // padMs: audio kept after the word before and before the word after (default 0).
+    // snap: "silence" moves each cut to the quietest point near its edge; "none" (default).
+    double padMs = [params[@"padMs"] respondsToSelector:@selector(doubleValue)] ? [params[@"padMs"] doubleValue] : 0;
+    NSString *snap = [params[@"snap"] isKindOfClass:[NSString class]] ? [params[@"snap"] lowercaseString] : nil;
+    if (!(padMs >= 0) || padMs > 2000) return @{@"error": @"padMs must be between 0 and 2000"};
+    if (snap.length > 0 && ![snap isEqualToString:@"silence"] && ![snap isEqualToString:@"none"]) {
+        return @{@"error": [NSString stringWithFormat:@"snap must be \"silence\" or \"none\", not \"%@\"", params[@"snap"]]};
+    }
     SpliceKitTranscriptPanel *panel = [SpliceKitTranscriptPanel sharedPanel];
     return [panel performEditAsOneUndoStep:@"Delete Words" edit:^NSDictionary *{
-        return [panel deleteWordsFromIndex:startIndex count:count];
+        return [panel deleteWordsFromIndex:startIndex count:count padMs:padMs snap:snap];
     }];
 }
 

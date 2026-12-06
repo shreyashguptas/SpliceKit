@@ -21,7 +21,8 @@ lists every remaining outbound path and who starts it.
 ## Build time
 
 The small audio helpers (`helpers/audio-levels.swift` for `get_audio_levels`,
-`helpers/silence-detector.swift` for the silence remover) are single files compiled
+`helpers/silence-detector.swift` for the silence remover, `helpers/word-aligner.swift`
+for the transcript's word-edge refinement) are single files compiled
 with the `swiftc` that ships with the Command Line Tools; they use only Apple's
 AVFoundation and Accelerate frameworks and fetch nothing. The rest of this section
 is about the transcription helpers.

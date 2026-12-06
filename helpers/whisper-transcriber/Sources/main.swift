@@ -2,8 +2,15 @@ import Foundation
 import WhisperKit
 
 // Usage:
-//   whisper-transcriber <audio-file>   [--progress] [--model large-v3|large-v3-turbo]
-//   whisper-transcriber --batch <json> [--progress] [--model large-v3|large-v3-turbo]
+//   whisper-transcriber <audio-file>   [--progress] [--model large-v3|large-v3-turbo] [--verbatim]
+//   whisper-transcriber --batch <json> [--progress] [--model large-v3|large-v3-turbo] [--verbatim]
+//
+// --verbatim: word for word. Whisper was trained on tidied transcripts, so by default it
+// drops "um"/"uh", repeats and restarts ("you can… as soon as you put a filament in"
+// comes back as one clean sentence). With --verbatim the decoder is conditioned on a
+// disfluent prompt (the way OpenAI suggests keeping fillers), blank and token
+// suppression stay off, and nothing is filtered afterwards. Without it, decoding is
+// exactly as before.
 //
 // Output contract matches parakeet-transcriber:
 //   Single mode: JSON array of word dicts to stdout
@@ -33,13 +40,16 @@ struct BatchEntry { let file: String }
 
 let args = CommandLine.arguments
 guard args.count >= 2 else {
-    printError("Usage: whisper-transcriber <audio-file> [--progress] [--model large-v3|large-v3-turbo]")
-    printError("       whisper-transcriber --batch <manifest.json> [--progress] [--model large-v3|large-v3-turbo]")
+    printError("Usage: whisper-transcriber <audio-file> [--progress] [--model large-v3|large-v3-turbo] [--verbatim]")
+    printError("       whisper-transcriber --batch <manifest.json> [--progress] [--model large-v3|large-v3-turbo] [--verbatim]")
     exit(1)
 }
 
 let showProgress = args.contains("--progress")
 let batchMode = args.contains("--batch")
+let verbatim = args.contains("--verbatim")
+// The conditioning prompt for --verbatim: text in the style the transcript should keep.
+let verbatimPrompt = "Um, uh, so, so I- I mean, you know, I was, uh, I was gonna, like, the the thing, hmm."
 
 // Default to large-v3-turbo (much faster, nearly identical quality for captions).
 // WhisperKit variant names match HuggingFace repo subdirs under argmaxinc/whisperkit-coreml.
@@ -252,6 +262,17 @@ Task {
 
         if showProgress { reportProgress(0.68, "\(prettyName) ready") }
 
+        // --verbatim: the disfluent prompt as decoder tokens (text tokens only).
+        var verbatimPromptTokens: [Int]? = nil
+        if verbatim {
+            if let tokenizer = whisper.tokenizer {
+                verbatimPromptTokens = tokenizer.encode(text: " " + verbatimPrompt)
+                    .filter { $0 < tokenizer.specialTokens.specialTokenBegin }
+            } else {
+                printError("INFO: --verbatim: no tokenizer loaded, so the disfluent prompt is not used")
+            }
+        }
+
         let totalFiles = Double(batchEntries.count)
         var allResults: [[String: Any]] = []
 
@@ -273,7 +294,7 @@ Task {
             // (e.g. first 83s of a 4-min Tim Keller meditation, ~70% fewer words than
             // Parakeet). .none slides a 30s window across the whole file so nothing is
             // skipped. For a 4-min file this costs seconds of extra inference.
-            let options = DecodingOptions(
+            var options = DecodingOptions(
                 verbose: false,
                 task: .transcribe,
                 language: nil,
@@ -281,6 +302,13 @@ Task {
                 wordTimestamps: true,
                 chunkingStrategy: .none
             )
+            if verbatim {
+                // Condition on disfluent text and suppress nothing (no blank suppression,
+                // no token list), so fillers, repeats and restarts are decoded as spoken.
+                options.promptTokens = verbatimPromptTokens
+                options.suppressBlank = false
+                options.supressTokens = []
+            }
 
             do {
                 let results = try await whisper.transcribe(audioPath: entry.file, decodeOptions: options)
