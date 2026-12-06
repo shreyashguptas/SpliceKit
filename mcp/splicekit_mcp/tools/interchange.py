@@ -27,10 +27,9 @@ def export_xml(path: str = "/tmp/splicekit_export.fcpxml") -> str:
     and writes it to the specified path. Unlike timeline_action("exportXML")
     which opens FCP's save dialog, this writes directly.
 
-    timeline_action("exportXML") and some share/export flows can still open modal
-    save/open panels; while one is open the bridge cannot serve main-thread RPC.
-    Save/open panels cannot be confirmed from the bridge — only
-    dismiss_dialog(action=\"cancel\") closes them.
+    timeline_action("exportXML") and some share/export flows open a modal save/open
+    panel instead; while one is open, edits are refused (reads still answer). It cannot
+    be confirmed from the bridge: dismiss_dialog() cancels it.
 
     Args:
         path: Output file path for the FCPXML.
@@ -86,10 +85,9 @@ def export_otio(path: str = "/tmp/splicekit_export.otio", rate: float = 0) -> st
         plus `not_carried_across` listing anything OTIO has no way to represent — a
         compound clip, for instance, is flattened into the clips it contains.
 
-    Some export paths use FCP's native save dialog instead of writing directly.
-    While a modal save/open panel is open the bridge cannot serve main-thread RPC.
-    Save/open panels cannot be confirmed from the bridge — only
-    dismiss_dialog(action=\"cancel\") closes them.
+    Some export paths use FCP's native save dialog instead of writing directly; while
+    one is open, edits are refused (reads still answer). It cannot be confirmed from
+    the bridge: dismiss_dialog() cancels it.
     """
     try:
         import opentimelineio as otio

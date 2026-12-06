@@ -8,6 +8,94 @@ that this fork has removed.
 
 ## [Unreleased]
 
+### Final Cut Pro's pop-ups: noticed, read in full, pictured, answered as chosen
+- **You hear about a pop-up on the next call.** While Final Cut Pro shows an alert, sheet or
+  modal window, every answer carries `pendingDialog` and every MCP tool's answer names the
+  pop-up's text and buttons: a `NOTE:` line on top of text, a `"NOTE"` field first in a JSON
+  answer (it still parses), after the first line of an error (which keeps its own first line,
+  and the stale-server notice is kept). An edit is still refused (it
+  crashed FCP inside a modal loop), but the refusal now says what the pop-up says and lists
+  its numbered buttons instead of "showing a modal dialog (NSPanel)".
+- **`detect_dialog` reads all of it.** An alert's exact message and informative text (read
+  from its `NSAlert`), its buttons in NSAlert's order with return codes, its "Don't ask
+  again" checkbox and accessory text; text views, the rows of tables and outline views, and
+  pop-up menus (they were reported as buttons before). Buttons carry an `index`, `isDefault`
+  and `isCancel`. SwiftUI content is reported as unreadable instead of as nothing.
+  `detect_dialog(image=True)` returns a picture of each pop-up.
+- **The click tools find what `detect_dialog` finds, and number buttons the same way.** One
+  finder (modal, then sheets, a sheet on a sheet before its parent, then alerts) and
+  one collector serve every dialog tool (`Sources/Bridge/SpliceKitDialogReader.m`); before,
+  `click_dialog_button(index=)` counted differently from the list and could press another
+  button, and fill/checkbox/popup/dismiss looked in fewer places. Every action tool takes
+  `dialog_index` for a pop-up other than the front one.
+- **Only the button you chose is pressed.** A partial title that matches more than one button
+  is refused with the candidates. `dismiss_dialog()` presses only a real Cancel; on a pop-up
+  without one it used to press the default button, and now it says so and lists the buttons.
+- **A successful click reads as one.** `click_dialog_button` / `dismiss_dialog` report
+  `dialogClosed` and `documentChanged` separately (Continue on an export alert changes
+  nothing in the project), and wait for the pop-up from outside FCP's main thread, so an
+  app-modal alert's close is seen.
+- **A button that opens another window no longer holds the call.** The button is pressed
+  just after the call finds it, so New… (a Save panel) or Next… (the Export panel's Save
+  sheet) answers within about 2 s instead of timing out after 20 s with FCP's main thread
+  held. A sheet on the modal window is now dialog 0, ahead of the window under it, and a
+  Save/Open panel says that only cancelling it works from the bridge instead of listing no
+  buttons. A click that closes its pop-up and edits nothing now returns in under a second.
+- **A tool window is not a pop-up.** The Keyword Editor, Background Tasks, HUDs and the
+  Viewer's overlays were counted as pop-ups, so a dialog tool could act on them and
+  `dismiss_dialog` could close the Keyword Editor. Only modal windows, sheets and alerts are
+  pop-ups now; `detect_dialog` lists tool windows under `otherWindows`. `dismiss_dialog`
+  never closes a window (closing a modal one left its modal session running): a pop-up with
+  no Cancel button is left open with its buttons listed.
+- **A press happens now or never.** A press that Final Cut Pro's main thread does not reach
+  within 2 s is called off, and one whose pop-up was answered at the Mac in the meantime is
+  skipped; either way the call says `pressed: false` instead of a late press landing on
+  whatever came next. A busy-path picture has its own file name, so a late write cannot
+  replace the picture of another answer. Outline rows (an event's clips) read as indented
+  text.
+- **New Project and New Event say what they opened.** `create_project` and `create_event`
+  reported "a modal save/open file panel" that only cancel could close, every time; Final
+  Cut Pro opens a sheet (Project Name, In Event, Starting Timecode; Event Name, Library)
+  that the dialog tools fill and answer. They now watch for what actually opens and
+  report it as `detect_dialog` reads it; a main thread that stops answering is still
+  reported as a file panel. The save-panel timeout warning is given only for a save panel.
+- **A click sees every edit.** `documentChanged` came from comparing undo names, so a
+  second edit named like the first ("Add Marker" twice) read as no change. FCP's undo
+  groups are counted now (an edit closes one; a read, a seek or typing into a pop-up's
+  field closes none).
+- **`dismiss_dialog` refuses an action it does not know.** Any word other than
+  `cancel` or `default`/`ok` pressed the default button, so a typo could confirm a
+  "Replace". A pop-up with no default button is left open with its buttons listed (it
+  used to fall back to a button titled OK, Done or Share).
+- **`toggle_dialog_checkbox(checked=...)` runs the checkbox's action** through the
+  responder chain too, as a click does; it was skipped when the checkbox had no explicit
+  target, so the New Event sheet never showed its project settings.
+- **New Library says what it is**: a Save panel that edits wait for while reads still
+  answer, not one that stops every call.
+- **The picture shows the text.** When the window server gives no picture (no Screen
+  Recording permission), the pop-up's views are drawn onto its own background colour; an
+  alert's blurred backdrop used to come out transparent, and in Dark Mode its white text
+  with it.
+- Flags such as `hasDialog`, `isModal` and `checked` are JSON `true`/`false`, not `1`/`0`. A
+  plain bridge error reads as its message instead of a Python dict.
+- Documented FCP's "has background tasks that are not yet complete" alert (exporting while
+  Stabilization or optical-flow analysis runs) in the dialog guide, confirmed live:
+  `-[FFSequenceExporter queueShareOperationsForBatches:addToTheater:]` runs it app-modally
+  after a "Preparing media for share…" wait, after the Save panel; `batch_export` meets it
+  inside its own call. Cancel cancels the share, Continue queues it.
+
+### Signing
+- **Never signs with a certificate Apple has revoked, even one the keychain still calls
+  valid.** `security find-identity -v` can list a revoked Apple Development certificate as
+  valid, with no `CSSMERR_` mark, until something asks Apple; `make deploy` signed with it
+  and macOS moved the app to the Trash. `scripts/sign-app.sh` now asks Apple's OCSP
+  responder about each candidate (`security verify-cert -R ocsp`) and skips one reported
+  revoked, trying the next and falling back to an ad-hoc signature. `SPLICEKIT_SIGN_IDENTITY`
+  (a hash, a name, or `-` for ad hoc) overrides the choice; `--list-identities` and
+  `--is-revoked <SHA-1>` show what it sees.
+  The question to Apple is given 10 s: offline or slow, the certificate is used, as
+  before, instead of holding `make deploy`.
+
 ### Final Cut Pro 13.0
 Checked against Final Cut Pro 13.0 (build 460023): `make fcp-compat` found two names gone,
 and the full live tool sweep passes on the new release.

@@ -19,6 +19,7 @@
 #import "SpliceKitServerHandlers.h"
 #import "SpliceKitServerInternal.h"
 #import "SpliceKitPlugins.h"
+#import "SpliceKitDialogReader.h"
 #import <CommonCrypto/CommonHMAC.h>
 
 #define SPLICEKIT_TCP_PORT 9876
@@ -244,19 +245,29 @@ void SpliceKit_broadcastEvent(NSDictionary *event) {
 //
 // So: reads still run while a dialog is up, and anything that changes the document
 // waits for the dialog to be answered.
-static NSWindow *SpliceKit_blockingModalWindow(void) {
-    __block NSWindow *blocking = nil;
+//
+// The answer is the front blocking pop-up, described in full (SpliceKitDialogReader.m),
+// or nil. `timeout` bounds the main-thread hop; a busy main thread is the handler's to
+// report, so it is not counted as a timeout.
+static NSDictionary *SpliceKit_blockingDialog(double timeout) {
+    __block NSDictionary *blocking = nil;
     SpliceKit_executeOnMainThreadWithTimeout(^{
         @try {
-            NSWindow *modal = [NSApp modalWindow];
-            if (modal && [modal isVisible]) { blocking = modal; return; }
-            for (NSWindow *window in [NSApp windows]) {
-                NSWindow *sheet = [window attachedSheet];
-                if (sheet && [sheet isVisible]) { blocking = sheet; return; }
-            }
-        } @catch (NSException *e) {}
-    }, 5.0, NO);  // pre-check: a busy main thread is the handler's to report
+            blocking = SpliceKit_frontBlockingDialogOnMain();
+        } @catch (NSException *e) { blocking = nil; }
+    }, timeout, NO);
     return blocking;
+}
+
+// A pop-up that is up when a call returns is named in its response, so a caller that
+// only reads (and so is let through) still learns Final Cut Pro is waiting on an answer.
+static NSDictionary *SpliceKit_withPendingDialog(NSDictionary *result, NSDictionary *blocking) {
+    if (!blocking || ![result isKindOfClass:[NSDictionary class]]) return result;
+    NSMutableDictionary *out = [result mutableCopy];
+    NSMutableDictionary *summary = [SpliceKitDialog_shortSummary(blocking) mutableCopy];
+    summary[@"text"] = SpliceKitDialog_oneLine(blocking);
+    out[@"pendingDialog"] = summary;
+    return out;
 }
 
 // True while Final Cut Pro's timeline is in the middle of a drag.
@@ -351,7 +362,7 @@ NSDictionary *SpliceKit_handleRequest(NSDictionary *request) {
     }
 
     // Anything that changes the document waits while Final Cut Pro is busy; see
-    // SpliceKit_blockingModalWindow and SpliceKit_timelineIsTracking for the three
+    // SpliceKit_blockingDialog and SpliceKit_timelineIsTracking for the three
     // crashes this prevents.
     //
     // This narrows the window, it does not close it. The check is its own main-thread
@@ -374,24 +385,13 @@ NSDictionary *SpliceKit_handleRequest(NSDictionary *request) {
                 @"dragPending": @YES,
             }};
         }
-        NSWindow *blocking = SpliceKit_blockingModalWindow();
+        NSDictionary *blocking = SpliceKit_blockingDialog(5.0);
         if (blocking) {
-            __block NSString *title = nil;
-            SpliceKit_executeOnMainThread(^{
-                @try {
-                    title = [blocking title];
-                    if (title.length == 0) title = NSStringFromClass([blocking class]);
-                } @catch (NSException *e) { title = @"a dialog"; }
-            });
             return @{@"error": @{
                 @"code": @(-32001),
-                @"message": [NSString stringWithFormat:
-                    @"Final Cut Pro is showing a modal dialog (%@), so '%@' cannot run: "
-                    @"editing while a dialog is open runs inside its modal loop and has "
-                    @"crashed Final Cut Pro. Answer it first — detect_dialog to see it, "
-                    @"click_dialog_button or dismiss_dialog to close it — then retry.",
-                    title ?: @"untitled", method],
+                @"message": SpliceKitDialog_blockingMessage(blocking, method),
                 @"dialogPending": @YES,
+                @"dialog": blocking,
             }};
         }
     }
@@ -513,6 +513,14 @@ NSDictionary *SpliceKit_handleRequest(NSDictionary *request) {
 
     if (!result) {
         return @{@"error": @{@"code": @(-32000), @"message": @"Handler returned no result"}};
+    }
+
+    // Name a pop-up that is up as the call returns (pendingDialog). Skipped where the
+    // dialog is the answer already (dialog.detect) and for the methods that answer off
+    // the main thread on purpose. One short check: a main thread too busy to answer in
+    // 0.75 s gives no note rather than a slow reply.
+    if (!answersOffMain && ![method isEqualToString:@"dialog.detect"] && !result[@"pendingDialog"]) {
+        result = SpliceKit_withPendingDialog(result, SpliceKit_blockingDialog(0.75));
     }
 
     return @{@"result": result};

@@ -7,6 +7,7 @@
 #import "SpliceKit.h"
 #import "SpliceKitServerHandlers.h"
 #import "SpliceKitServerInternal.h"
+#import "SpliceKitDialogReader.h"
 
 #pragma mark - Auto-Dismiss Known Dialogs
 
@@ -107,32 +108,38 @@ void SpliceKit_autoDismissBlockingDialogs(void) {
 
 #pragma mark - Dialog Detection & Interaction
 //
-// FCP shows modal dialogs (sheets) for various operations. These handlers detect
-// open dialogs, read their buttons/fields/checkboxes, and interact with them
-// programmatically — so MCP clients can handle dialogs without user intervention.
+// Final Cut Pro shows alerts, sheets and modal windows for many operations. These
+// handlers find them, read them (text, buttons, fields, checkboxes, pop-up menus, text
+// views, tables, a picture) and press what the caller chose -- so an MCP client can
+// read a pop-up and answer it itself. Finding and reading is SpliceKitDialogReader.m:
+// detect and every action handler see the same pop-ups (SpliceKitDialog_candidates) and
+// number their buttons the same way (SpliceKitDialog_collect).
 //
 
-// Recursively collect UI elements from a view hierarchy
-// Forward declarations for dialog helpers
-static NSArray<NSButton *> *SpliceKit_findButtonsInView(NSView *root);
-static NSWindow *SpliceKit_findDialogWindow(void);
 static NSDictionary *SpliceKit_dialogUndoSettleSnapshot(void);
 static BOOL SpliceKit_dialogUndoSettleChanged(NSDictionary *before, NSDictionary *after);
-static void SpliceKit_dialogApplySettle(NSMutableDictionary *result, NSDictionary *undoBefore, BOOL waitForUndo);
-static BOOL SpliceKit_dialogButtonIsCancelLike(NSButton *btn);
-static NSButton *SpliceKit_findCancelDialogButton(NSArray<NSButton *> *allButtons);
-static NSButton *SpliceKit_findDefaultDialogButton(NSArray<NSButton *> *allButtons);
 
-// Safe subview accessor - returns a COPY of the subviews array to avoid mutation crashes
-static NSArray *SpliceKit_safeSubviews(NSView *view) {
-    if (!view) return nil;
-    @try {
-        NSArray *subs = [view subviews];
-        return subs ? [subs copy] : nil; // copy to avoid mutation during iteration
-    } @catch (NSException *e) {
-        return nil;
-    }
+// dialogIndex: which pop-up an action is for (detect_dialog's `index`); nil = the front one.
+static NSNumber *SpliceKit_dialogIndexParam(id value) {
+    return [value isKindOfClass:[NSNumber class]] ? value : nil;
 }
+
+// The front pop-up that holds Final Cut Pro in a modal loop (an app-modal window or a
+// sheet), described in full with its type, dialogIndex 0 and dialogCount; nil when none
+// is up. For the dispatcher's refusal of an edit and its pendingDialog note, and for the
+// actions that open one. Main thread only.
+NSDictionary *SpliceKit_frontBlockingDialogOnMain(void) {
+    NSArray *blocking = SpliceKitDialog_candidates(YES, nil);
+    if (blocking.count == 0) return nil;
+    NSMutableDictionary *front = SpliceKitDialog_describe(blocking[0][@"window"], NO);
+    front[@"type"] = blocking[0][@"type"];
+    front[@"dialogIndex"] = @0;
+    front[@"dialogCount"] = @(blocking.count);
+    if (blocking[0][@"parentWindow"]) front[@"parentWindow"] = blocking[0][@"parentWindow"];
+    return front;
+}
+
+#pragma mark File panels
 
 static BOOL SpliceKit_windowIsSaveOrOpenPanel(NSWindow *window) {
     if (!window) return NO;
@@ -140,38 +147,8 @@ static BOOL SpliceKit_windowIsSaveOrOpenPanel(NSWindow *window) {
     return savePanelClass && [window isKindOfClass:savePanelClass];
 }
 
-static void SpliceKit_enrichFilePanelDescription(NSWindow *window, NSMutableDictionary *info) {
-    if (!SpliceKit_windowIsSaveOrOpenPanel(window)) return;
-
-    BOOL isOpenPanel = [window isKindOfClass:[NSOpenPanel class]];
-    info[@"isFilePanel"] = @YES;
-    info[@"panelKind"] = isOpenPanel ? @"open" : @"save";
-    info[@"panelDismiss"] = @"cancel: on the panel only (confirm/Save/Open not supported from bridge)";
-
-    NSSavePanel *panel = (NSSavePanel *)window;
-    NSString *nameField = @"";
-    if ([panel respondsToSelector:@selector(nameFieldStringValue)]) {
-        NSString *n = panel.nameFieldStringValue;
-        if ([n isKindOfClass:[NSString class]]) nameField = n;
-    }
-    info[@"nameField"] = nameField;
-
-    NSString *directoryURL = @"";
-    NSString *directoryPath = @"";
-    if ([panel respondsToSelector:@selector(directoryURL)]) {
-        NSURL *dir = panel.directoryURL;
-        if ([dir isKindOfClass:[NSURL class]]) {
-            directoryURL = dir.absoluteString ?: @"";
-            directoryPath = dir.path ?: @"";
-        }
-    }
-    info[@"directoryURL"] = directoryURL;
-    info[@"directoryPath"] = directoryPath;
-}
-
 static NSDictionary *SpliceKit_filePanelConfirmUnsupportedError(NSWindow *window) {
-    NSMutableDictionary *panelInfo = [NSMutableDictionary dictionary];
-    SpliceKit_enrichFilePanelDescription(window, panelInfo);
+    NSDictionary *panelInfo = SpliceKitDialog_describe(window, NO);
     NSString *nameField = [panelInfo[@"nameField"] isKindOfClass:[NSString class]]
         ? panelInfo[@"nameField"] : @"";
     NSString *directory = [panelInfo[@"directoryPath"] isKindOfClass:[NSString class]]
@@ -197,6 +174,15 @@ static BOOL SpliceKit_dispatchFilePanelCancel(NSWindow *window) {
     return YES;
 }
 
+// Cancels a Save/Open panel (its controls are drawn in another process, so -cancel: on
+// the panel is the only press that works) and starts the answer. nil if it would not.
+static NSMutableDictionary *SpliceKit_cancelFilePanel(NSWindow *window, NSString *clicked) {
+    if (!SpliceKit_dispatchFilePanelCancel(window)) return nil;
+    return [@{@"status": @"ok", @"action": @"cancel", @"clicked": clicked ?: @"Cancel",
+              @"dispatch": @"panelAction", @"panelAction": @"cancel:",
+              @"dialog": [window title] ?: @""} mutableCopy];
+}
+
 static BOOL SpliceKit_filePanelButtonTitleIsConfirm(NSString *title) {
     NSString *t = [[title lowercaseString] stringByTrimmingCharactersInSet:
                      [NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -209,402 +195,86 @@ static BOOL SpliceKit_filePanelButtonTitleIsCancel(NSString *title) {
     return [t isEqualToString:@"cancel"];
 }
 
-// AppKit builds a checkbox as a plain NSButton whose cell both shows and highlights
-// its state by its contents; a radio button has the same cell shape and is told apart
-// by the image the cell draws. FCP additionally ships button subclasses with
-// "Checkbox" in the class name.
-//
-// The previous test was `className contains "Checkbox" || allowsMixedState`, which
-// matched neither: -allowsMixedState is NO on an ordinary two-state checkbox, and
-// FCP's Remove Attributes sheet is built from stock NSButtons. That sheet therefore
-// reported zero checkboxes and could not be driven.
-static BOOL SpliceKit_buttonIsCheckboxLike(NSButton *btn, BOOL *outIsRadio) {
-    if (outIsRadio) *outIsRadio = NO;
-    if (!btn) return NO;
-    @try {
-        NSString *cls = [btn className] ?: @"";
-        if ([cls rangeOfString:@"heckbox" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [cls rangeOfString:@"heckBox" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            return YES;
-        }
+#pragma mark Pictures
 
-        id cell = [btn cell];
-        if (![cell isKindOfClass:[NSButtonCell class]]) return NO;
-        NSButtonCell *bc = (NSButtonCell *)cell;
+// detect_dialog(image=True) pictures at most this many pop-ups.
+static const NSUInteger kSpliceKitDialogMaxImages = 6;
 
-        // Push, toggle and momentary buttons all differ here: only switch and radio
-        // cells use NSContentsCellMask for both.
-        if ([bc showsStateBy] != NSContentsCellMask) return NO;
-        if ([bc highlightsBy] != NSContentsCellMask) return NO;
-
-        NSString *imageName = [[bc image] name] ?: @"";
-        if ([imageName isEqualToString:@"NSRadioButton"]) {
-            if (outIsRadio) *outIsRadio = YES;
-        }
-        return YES;
-    } @catch (NSException *e) {}
-    return NO;
+// The PNG for pop-up `index`. The window-server answer (main thread busy) uses its own
+// names: the main-thread read it gave up waiting for still runs later, and must not
+// overwrite the pictures that answer already returned.
+static NSString *SpliceKit_dialogImagePathNamed(NSString *prefix, NSUInteger index) {
+    return [@"/tmp" stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"%@_%lu.png", prefix, (unsigned long)index]];
+}
+static NSString *SpliceKit_dialogImagePath(NSUInteger index) {
+    return SpliceKit_dialogImagePathNamed(@"splicekit_dialog", index);
 }
 
-// Flat dump of a dialog's view hierarchy: class, title, frame and depth per node.
-// detect_dialog(view_tree=True) returns this so an unfamiliar sheet can be read
-// without guessing which AppKit class FCP used to build it. Iterative on purpose —
-// a recursive walker over a deep view tree is what crashed toggle_dialog_checkbox.
-static NSArray *SpliceKit_describeViewTree(NSView *root, NSUInteger maxNodes) {
-    NSMutableArray *nodes = [NSMutableArray array];
-    if (!root) return nodes;
-    if (maxNodes == 0) maxNodes = 2048;
-
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:@[root, @0]];
-    while (stack.count > 0 && nodes.count < maxNodes) {
-        NSArray *entry = [stack lastObject];
-        [stack removeLastObject];
-        NSView *view = entry[0];
-        NSInteger depth = [entry[1] integerValue];
-        if (!view) continue;
-
-        NSMutableDictionary *node = [NSMutableDictionary dictionary];
-        node[@"depth"] = @(depth);
-        node[@"class"] = NSStringFromClass([view class]);
-        @try {
-            node[@"frame"] = NSStringFromRect([view frame]);
-            node[@"hidden"] = @([view isHidden]);
-            if ([view respondsToSelector:@selector(identifier)]) {
-                NSString *ident = [view identifier];
-                if (ident.length > 0) node[@"identifier"] = ident;
-            }
-            if ([view isKindOfClass:[NSControl class]]) {
-                NSControl *ctl = (NSControl *)view;
-                node[@"enabled"] = @([ctl isEnabled]);
-                NSString *sv = [ctl stringValue];
-                if (sv.length > 0) node[@"stringValue"] = sv;
-            }
-            if ([view isKindOfClass:[NSButton class]]) {
-                NSButton *btn = (NSButton *)view;
-                node[@"title"] = [btn title] ?: @"";
-                node[@"state"] = @([btn state]);
-                id cell = [btn cell];
-                if ([cell isKindOfClass:[NSButtonCell class]]) {
-                    NSButtonCell *bc = (NSButtonCell *)cell;
-                    node[@"cellClass"] = NSStringFromClass([bc class]);
-                    node[@"showsStateBy"] = @([bc showsStateBy]);
-                    node[@"highlightsBy"] = @([bc highlightsBy]);
-                    NSString *imageName = [[bc image] name];
-                    if (imageName.length > 0) node[@"cellImage"] = imageName;
-                }
-            }
-        } @catch (NSException *e) {
-            node[@"error"] = e.reason ?: @"threw while being read";
-        }
-        [nodes addObject:node];
-
-        NSArray *subviews = SpliceKit_safeSubviews(view);
-        for (NSView *sub in [subviews reverseObjectEnumerator]) {
-            if (sub) [stack addObject:@[sub, @(depth + 1)]];
-        }
+static void SpliceKit_attachImage(NSMutableDictionary *d, NSData *png, NSString *how, NSString *path) {
+    if (png.length == 0) {
+        d[@"imageError"] = @"Could not capture this window (not on screen, and its views drew nothing).";
+        return;
     }
-    if (nodes.count >= maxNodes) {
-        [nodes addObject:@{@"note": [NSString stringWithFormat:
-            @"stopped at the %lu-node cap", (unsigned long)maxNodes]}];
+    if (![png writeToFile:path atomically:YES]) {
+        d[@"imageError"] = [NSString stringWithFormat:@"Could not write %@", path];
+        return;
     }
-    return nodes;
-}
-
-static void SpliceKit_collectUIElements(NSView *view, NSMutableArray *buttons,
-                                         NSMutableArray *textFields, NSMutableArray *labels,
-                                         NSMutableArray *checkboxes, NSMutableArray *popups,
-                                         int depth) {
-    if (!view || depth > 15) return;
-
-    NSArray *subviews = SpliceKit_safeSubviews(view);
-    if (!subviews) return;
-
-    for (NSView *subview in subviews) {
-        if (!subview) continue;
-        @try {
-        if ([subview isKindOfClass:[NSButton class]]) {
-            NSButton *btn = (NSButton *)subview;
-            NSString *title = [btn title] ?: @"";
-            NSInteger bezelStyle = [btn bezelStyle];
-            BOOL isRadio = NO;
-            BOOL isCheckbox = SpliceKit_buttonIsCheckboxLike(btn, &isRadio);
-            if (isCheckbox) {
-                NSInteger state = [btn state];
-                [checkboxes addObject:@{
-                    @"index": @(checkboxes.count),
-                    @"title": title,
-                    @"checked": @(state == NSControlStateValueOn),
-                    @"state": state == NSControlStateValueMixed ? @"mixed"
-                             : (state == NSControlStateValueOn ? @"on" : @"off"),
-                    @"kind": isRadio ? @"radio" : @"checkbox",
-                    @"enabled": @([btn isEnabled]),
-                    @"tag": @([btn tag])
-                }];
-            } else if (title.length > 0) {
-                [buttons addObject:@{
-                    @"title": title,
-                    @"enabled": @([btn isEnabled]),
-                    @"tag": @([btn tag]),
-                    @"keyEquivalent": [btn keyEquivalent] ?: @"",
-                    @"bezelStyle": @(bezelStyle)
-                }];
-            }
-        } else if ([subview isKindOfClass:[NSTextField class]]) {
-            NSTextField *tf = (NSTextField *)subview;
-            if ([tf isEditable]) {
-                [textFields addObject:@{
-                    @"value": [tf stringValue] ?: @"",
-                    @"placeholder": [tf placeholderString] ?: @"",
-                    @"editable": @YES,
-                    @"tag": @([tf tag])
-                }];
-            } else {
-                NSString *text = [tf stringValue] ?: @"";
-                if (text.length > 0) {
-                    [labels addObject:@{
-                        @"text": text,
-                        @"tag": @([tf tag])
-                    }];
-                }
-            }
-        } else if ([subview isKindOfClass:[NSPopUpButton class]]) {
-            NSPopUpButton *popup = (NSPopUpButton *)subview;
-            NSMutableArray *items = [NSMutableArray array];
-            for (NSMenuItem *item in [popup itemArray]) {
-                if (![item isSeparatorItem]) {
-                    [items addObject:@{
-                        @"title": [item title] ?: @"",
-                        @"selected": @([popup selectedItem] == item)
-                    }];
-                }
-            }
-            [popups addObject:@{
-                @"selectedTitle": [[popup titleOfSelectedItem] ?: @"" copy],
-                @"items": items,
-                @"tag": @([popup tag])
-            }];
-        } else if ([subview isKindOfClass:[NSSegmentedControl class]]) {
-            NSSegmentedControl *seg = (NSSegmentedControl *)subview;
-            NSMutableArray *segments = [NSMutableArray array];
-            for (NSInteger i = 0; i < seg.segmentCount; i++) {
-                [segments addObject:@{
-                    @"label": [seg labelForSegment:i] ?: @"",
-                    @"selected": @(seg.selectedSegment == i),
-                    @"index": @(i)
-                }];
-            }
-            [labels addObject:@{@"text": @"[segmented control]", @"segments": segments}];
-        } else if ([subview isKindOfClass:[NSSlider class]]) {
-            NSSlider *slider = (NSSlider *)subview;
-            [labels addObject:@{
-                @"text": @"[slider]",
-                @"value": @([slider doubleValue]),
-                @"min": @([slider minValue]),
-                @"max": @([slider maxValue])
-            }];
-        }
-
-        } @catch (NSException *e) {
-            // Skip any view that throws when accessed
-        }
-
-        // Recurse into subviews
-        SpliceKit_collectUIElements(subview, buttons, textFields, labels,
-                                    checkboxes, popups, depth + 1);
+    d[@"imagePath"] = path;
+    d[@"imageBytes"] = @(png.length);
+    if (how) d[@"imageMethod"] = how;
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:png];
+    if (rep) {
+        d[@"imageWidth"] = @(rep.pixelsWide);
+        d[@"imageHeight"] = @(rep.pixelsHigh);
     }
 }
 
-static NSDictionary *SpliceKit_describeWindowWithViewTree(NSWindow *window, BOOL includeViewTree) {
-    NSMutableDictionary *info = [NSMutableDictionary dictionary];
-    info[@"title"] = [window title] ?: @"";
-    info[@"class"] = NSStringFromClass([window class]);
-    info[@"visible"] = @([window isVisible]);
-    info[@"isSheet"] = @([window isSheet]);
-    info[@"isModal"] = @(window == [NSApp modalWindow]);
-    info[@"frame"] = NSStringFromRect([window frame]);
-
-    NSMutableArray *buttons = [NSMutableArray array];
-    NSMutableArray *textFields = [NSMutableArray array];
-    NSMutableArray *labels = [NSMutableArray array];
-    NSMutableArray *checkboxes = [NSMutableArray array];
-    NSMutableArray *popups = [NSMutableArray array];
-
-    SpliceKit_collectUIElements([window contentView], buttons, textFields,
-                                labels, checkboxes, popups, 0);
-
-    info[@"buttons"] = buttons;
-    info[@"textFields"] = textFields;
-    info[@"labels"] = labels;
-    info[@"checkboxes"] = checkboxes;
-    info[@"popups"] = popups;
-
-    // A name for the dialog when its title is a placeholder (QA run 3: the Compound Clip
-    // Name sheet is titled "Window"): the labels of its fields, else its buttons, else
-    // its class. The pseudo-labels collectUIElements adds ("[slider]", "[segmented
-    // control]") are not labels.
-    NSString *title = info[@"title"];
-    NSString *summary = title;
-    if (title.length == 0 || [title isEqualToString:@"Window"] || [title isEqualToString:@"Untitled"]
-        || [title isEqualToString:@"Panel"]) {
-        NSMutableArray *texts = [NSMutableArray array];
-        for (NSDictionary *label in labels) {              // field labels first ("Compound Clip Name:")
-            NSString *t = label[@"text"];
-            if ([t isKindOfClass:[NSString class]] && t.length > 0 && ![t hasPrefix:@"["] && [t hasSuffix:@":"]) {
-                [texts addObject:t];
-            }
-            if (texts.count >= 3) break;
-        }
-        for (NSDictionary *label in labels) {              // other text only when fewer than two of those
-            if (texts.count >= 2) break;
-            NSString *t = label[@"text"];
-            if ([t isKindOfClass:[NSString class]] && t.length > 0 && ![t hasPrefix:@"["] && ![t hasSuffix:@":"]) {
-                [texts addObject:t];
-            }
-        }
-        if (texts.count > 0) {
-            summary = [NSString stringWithFormat:@"fields %@", [texts componentsJoinedByString:@" / "]];
-        } else {
-            for (NSDictionary *button in buttons) {
-                NSString *t = button[@"title"];
-                if ([t isKindOfClass:[NSString class]] && t.length > 0) [texts addObject:t];
-                if (texts.count >= 3) break;
-            }
-            summary = texts.count > 0
-                ? [NSString stringWithFormat:@"buttons %@", [texts componentsJoinedByString:@" / "]]
-                : NSStringFromClass([window class]);
-        }
-    }
-    info[@"summary"] = summary ?: @"";
-
-    if (includeViewTree) {
-        info[@"viewTree"] = SpliceKit_describeViewTree([window contentView], 2048);
-    }
-
-    SpliceKit_enrichFilePanelDescription(window, info);
-
-    return info;
-}
-
-NSDictionary *SpliceKit_describeWindow(NSWindow *window) {
-    return SpliceKit_describeWindowWithViewTree(window, NO);
-}
+#pragma mark detect
 
 NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
-    // view_tree dumps each dialog's raw view hierarchy. Without it an unfamiliar
-    // sheet can only be described through the element classes this file already
-    // knows about, so anything FCP builds from something else reads as empty.
+    // view_tree dumps each dialog's raw view hierarchy, for a pop-up built from views
+    // the reader does not know. image saves a PNG of each pop-up.
     BOOL includeViewTree = [params[@"viewTree"] boolValue] || [params[@"view_tree"] boolValue];
+    BOOL wantImage = [params[@"image"] boolValue];
     __block NSDictionary *result = nil;
     BOOL answered = SpliceKit_executeOnMainThreadWithTimeout(^{
         @try {
+            NSMutableArray *others = [NSMutableArray array];
+            NSArray *candidates = SpliceKitDialog_candidates(NO, others);
             NSMutableArray *dialogs = [NSMutableArray array];
-            NSMutableArray *overlays = [NSMutableArray array];
-
-            // Check for modal window
-            NSWindow *modalWindow = [NSApp modalWindow];
-            if (modalWindow) {
-                NSMutableDictionary *d = [SpliceKit_describeWindowWithViewTree(modalWindow, includeViewTree) mutableCopy];
-                d[@"type"] = @"modal";
+            NSUInteger blockingCount = 0;
+            for (NSUInteger i = 0; i < candidates.count; i++) {
+                NSDictionary *c = candidates[i];
+                NSWindow *w = c[@"window"];
+                NSMutableDictionary *d = SpliceKitDialog_describe(w, includeViewTree);
+                d[@"index"] = @(i);
+                d[@"type"] = c[@"type"];
+                if (c[@"parentWindow"]) d[@"parentWindow"] = c[@"parentWindow"];
+                BOOL blocking = [c[@"type"] isEqualToString:@"modal"] || [c[@"type"] isEqualToString:@"sheet"];
+                d[@"blocksEdits"] = @(blocking);
+                if (blocking) blockingCount++;
+                if (wantImage && i < kSpliceKitDialogMaxImages) {
+                    NSString *how = nil;
+                    NSData *png = SpliceKitDialog_capturePNG(w, &how);
+                    SpliceKit_attachImage(d, png, how, SpliceKit_dialogImagePath(i));
+                }
                 [dialogs addObject:d];
             }
-
-            // Check for sheets on all windows
-            for (NSWindow *window in [NSApp windows]) {
-                NSWindow *sheet = [window attachedSheet];
-                if (sheet) {
-                    NSMutableDictionary *d = [SpliceKit_describeWindowWithViewTree(sheet, includeViewTree) mutableCopy];
-                    d[@"type"] = @"sheet";
-                    d[@"parentWindow"] = [window title] ?: @"";
-                    [dialogs addObject:d];
-                }
-            }
-
-            // Check for any visible panels (alerts, floating windows, etc.)
-            for (NSWindow *window in [NSApp windows]) {
-                if (![window isVisible]) continue;
-                if (modalWindow && window == modalWindow) continue;
-
-                // Check if this is a panel/alert type window
-                BOOL isPanel = [window isKindOfClass:[NSPanel class]];
-                BOOL isAlert = [window isKindOfClass:NSClassFromString(@"NSAlertPanel") ?: [NSNull class]];
-                BOOL isSheet = [window isSheet];
-                BOOL isProgressPanel = [[window className] containsString:@"Progress"];
-                BOOL isSharePanel = [[window className] containsString:@"Share"];
-
-                // Check FCP-specific dialog classes
-                NSString *className = NSStringFromClass([window class]);
-                BOOL isFCPDialog = [className hasPrefix:@"FF"] && (
-                    [className containsString:@"Panel"] ||
-                    [className containsString:@"Sheet"] ||
-                    [className containsString:@"Alert"] ||
-                    [className containsString:@"Dialog"] ||
-                    [className containsString:@"Progress"] ||
-                    [className containsString:@"Window"] // Custom windows
-                );
-
-                if (isAlert || isProgressPanel || isSharePanel || isFCPDialog) {
-                    NSMutableDictionary *d = [SpliceKit_describeWindowWithViewTree(window, includeViewTree) mutableCopy];
-                    d[@"type"] = isAlert ? @"alert" : (isProgressPanel ? @"progress" :
-                                  (isSharePanel ? @"share" : @"panel"));
-                    // FCP's own chrome windows (FFOSCOverlayWindow: the Viewer's on-screen
-                    // controls, up after every import) matched the "FF…Window" rule and made
-                    // hasDialog true with nothing to answer. A non-modal window that is an
-                    // overlay, or offers no control at all, is reported apart.
-                    // Matched by what the window is, not by what collectUIElements found in
-                    // it: a panel whose buttons are custom views reads as control-less and
-                    // must still count as a dialog (flagged noControls instead).
-                    BOOL noControls = [d[@"buttons"] count] == 0 && [d[@"textFields"] count] == 0 &&
-                                      [d[@"checkboxes"] count] == 0 && [d[@"popups"] count] == 0;
-                    BOOL isOverlay = window != [NSApp modalWindow] &&
-                                     ([className containsString:@"Overlay"] || [window ignoresMouseEvents]);
-                    if (noControls) d[@"noControls"] = @YES;
-                    if (isOverlay) {
-                        [overlays addObject:@{@"title": d[@"title"] ?: @"", @"class": className,
-                                              @"frame": d[@"frame"] ?: @""}];
-                        continue;
-                    }
-                    // Avoid duplicates
-                    BOOL isDupe = NO;
-                    for (NSDictionary *existing in dialogs) {
-                        if ([existing[@"title"] isEqualToString:d[@"title"]] &&
-                            [existing[@"class"] isEqualToString:d[@"class"]]) {
-                            isDupe = YES; break;
-                        }
-                    }
-                    if (!isDupe) [dialogs addObject:d];
-                }
-
-                // Also check for NSAlert-style windows (they have specific structure)
-                if (isPanel && !isSheet) {
-                    NSArray *buttons = [window contentView].subviews;
-                    BOOL hasAlertButton = NO;
-                    for (NSView *v in buttons) {
-                        if ([v isKindOfClass:[NSButton class]] &&
-                            [[(NSButton *)v keyEquivalent] isEqualToString:@"\r"]) {
-                            hasAlertButton = YES;
-                            break;
-                        }
-                    }
-                    if (hasAlertButton) {
-                        NSMutableDictionary *d = [SpliceKit_describeWindowWithViewTree(window, includeViewTree) mutableCopy];
-                        d[@"type"] = @"alert";
-                        BOOL isDupe = NO;
-                        for (NSDictionary *existing in dialogs) {
-                            if ([existing[@"title"] isEqualToString:d[@"title"]]) {
-                                isDupe = YES; break;
-                            }
-                        }
-                        if (!isDupe) [dialogs addObject:d];
-                    }
-                }
-            }
-
             NSMutableDictionary *r = [@{
-                @"hasDialog": @(dialogs.count > 0),
+                @"hasDialog": @((BOOL)(dialogs.count > 0)),
                 @"dialogCount": @(dialogs.count),
-                @"dialogs": dialogs
+                @"blockingCount": @(blockingCount),
+                @"dialogs": dialogs,
             } mutableCopy];
-            if (overlays.count > 0) r[@"overlays"] = overlays;
+            if (dialogs.count > 0) {
+                r[@"howToAnswer"] = @"Buttons are numbered per dialog: click_dialog_button(index=N) or "
+                                    @"click_dialog_button(\"<title>\") presses one; dialog_index picks a pop-up "
+                                    @"other than the front one (index 0). isDefault = Return, isCancel = Escape.";
+            }
+            // Open tool windows (Keyword Editor, Background Tasks, overlays): named so a
+            // reader knows they are there, never answered or closed by the dialog tools.
+            if (others.count > 0) r[@"otherWindows"] = others;
             result = r;
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
@@ -628,237 +298,359 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
             BOOL modalLevel = (layer == kCGModalPanelWindowLevel);
             BOOL sheetLike = (layer == kCGNormalWindowLevel && frame.size.width < 900 && frame.size.height < 700);
             if ((modalLevel || sheetLike) && ![title containsString:@"Overlay"]) {
-                [likelyDialogs addObject:w];
+                NSMutableDictionary *d = [w mutableCopy];
+                if (wantImage && likelyDialogs.count < kSpliceKitDialogMaxImages) {
+                    NSData *png = SpliceKitDialog_windowServerPNG((CGWindowID)[w[@"windowNumber"] unsignedIntValue]);
+                    SpliceKit_attachImage(d, png, @"window server (CGWindowListCreateImage)",
+                                          SpliceKit_dialogImagePathNamed(@"splicekit_dialog_busy",
+                                                                         likelyDialogs.count));
+                }
+                [likelyDialogs addObject:d];
             }
         }
         return @{
             @"mainThreadBusy": @YES,
-            @"hasDialog": @(likelyDialogs.count > 0),
+            @"hasDialog": @((BOOL)(likelyDialogs.count > 0)),
             @"dialogCount": @(likelyDialogs.count),
             @"dialogs": likelyDialogs,
             @"windows": windows,
             @"note": @"Final Cut Pro's main thread did not answer within 3 s, so this is read from the "
-                     @"window server: window titles, sizes and levels only, no buttons or fields; dialogs are "
-                     @"guessed from the window level (modal panels) and size (sheets). A window named like "
-                     @"\"Import XML\" is a progress sheet; wait for it rather than retrying the operation.",
+                     @"window server: window titles, sizes and levels only, no buttons or fields (image=True "
+                     @"still gives a picture of each); dialogs are guessed from the window level (modal panels) "
+                     @"and size (sheets). A window named like \"Import XML\" is a progress sheet; wait for it "
+                     @"rather than retrying the operation.",
         };
     }
     return result ?: @{@"error": @"Dialog detect failed"};
 }
 
+#pragma mark Settling after a click
+
+// A button that edits nothing when pressed (Cancel, Escape, Don't Save), so the settle
+// need not wait for the document to change. Not the same as a Cancel for dismiss_dialog:
+// Don't Save discards changes and is never pressed as a cancel.
+static BOOL SpliceKit_dialogButtonMakesNoEdit(NSButton *btn) {
+    @try {
+        NSString *keyEq = [btn keyEquivalent] ?: @"";
+        NSString *title = [btn title] ?: @"";
+        return [keyEq isEqualToString:@"\033"] ||
+               [title caseInsensitiveCompare:@"Cancel"] == NSOrderedSame ||
+               [title caseInsensitiveCompare:@"Don't Save"] == NSOrderedSame ||
+               [title caseInsensitiveCompare:@"Don’t Save"] == NSOrderedSame;
+    } @catch (NSException *e) { return NO; }
+}
+
+// Presses a pop-up's button on the main thread's next run-loop pass, in the common modes
+// so it runs inside a modal loop too, and not inside the block that found it. A button
+// whose action opens another modal window (New… opens a Save panel, Next… an export
+// panel) would otherwise run that window's whole modal loop inside the bridge's
+// main-thread call, which then never returns while the window is up.
+// Returns a token the settle reads (did the press run?) and uses to call the press off
+// once it stops waiting, so a press never lands after the answer said it did not.
+static NSMutableDictionary *SpliceKit_dialogPressSoon(NSButton *target, BOOL callerOnMain) {
+    NSMutableDictionary *token = [@{@"pressed": @NO, @"cancelled": @NO, @"gone": @NO} mutableCopy];
+    if (!target) return token;
+    // Called from the main thread itself (Lua, an in-process caller): nothing is waiting on
+    // a main-thread hop, and the settle cannot watch from outside, so press it now.
+    if (callerOnMain) {
+        token[@"pressed"] = @YES;
+        [target performClick:nil];
+        return token;
+    }
+    NSWindow *window = [target window];   // on the main thread here
+    CFRunLoopRef main = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(main, kCFRunLoopCommonModes, ^{
+        @try {
+            // The pop-up may have gone meanwhile (answered at the Mac, or auto-dismissed).
+            // Pressing a button of an alert that is no longer up still runs NSAlert's
+            // handler, which can end whichever modal session is current.
+            BOOL stillUp = window && [window isVisible] && [target window] == window;
+            @synchronized (token) {
+                if ([token[@"cancelled"] boolValue]) return;
+                if (!stillUp) { token[@"gone"] = @YES; return; }
+                token[@"pressed"] = @YES;
+            }
+            [target performClick:nil];
+        } @catch (NSException *e) {
+            SpliceKit_log(@"[Dialog] Pressing '%@' raised %@: %@", [target title], e.name, e.reason);
+        }
+    });
+    CFRunLoopWakeUp(main);
+    return token;
+}
+
+// After a click: wait (at most 2 s) for the pop-up's window to close and, when
+// waitForUndo, for the document's undo state to change, then report each on its own:
+// dialogClosed and documentChanged. Continue on an export alert closes the alert and
+// changes nothing in the document, and that is a success.
+//
+// The waiting happens here, on the bridge thread, with short main-thread checks in
+// between. Spinning the run loop inside the click's own main-thread block (the old
+// way) could never see an app-modal alert close: -[NSAlert runModal] only returns,
+// and orders its window out, once that block has returned.
+static void SpliceKit_dialogSettle(NSMutableDictionary *answer, NSInteger windowNumber,
+                                   NSDictionary *undoBefore, BOOL waitForUndo,
+                                   NSMutableDictionary *pressToken) {
+    if (!answer || answer[@"error"]) return;
+    // By window number, not by NSWindow: no window object crosses threads.
+    BOOL (^isClosedNow)(void) = ^BOOL {
+        NSWindow *w = windowNumber > 0 ? [NSApp windowWithWindowNumber:windowNumber] : nil;
+        return !w || ![w isVisible];
+    };
+    if ([NSThread isMainThread]) {
+        answer[@"dialogClosed"] = @(isClosedNow());
+        return;
+    }
+    NSDate *start = [NSDate date];
+    NSDate *closedAt = nil;
+    BOOL closed = NO, changed = NO;
+    while ([[NSDate date] timeIntervalSinceDate:start] < 2.0) {
+        __block BOOL isClosed = NO, isChanged = NO;
+        BOOL ran = SpliceKit_executeOnMainThreadWithTimeout(^{
+            @try {
+                isClosed = isClosedNow();
+                if (waitForUndo) {
+                    isChanged = SpliceKit_dialogUndoSettleChanged(undoBefore, SpliceKit_dialogUndoSettleSnapshot());
+                }
+            } @catch (NSException *e) {}
+        }, 0.5, NO);
+        if (ran) { closed = isClosed; changed = isChanged; }
+        if (closed && (!waitForUndo || changed)) break;
+        // Closed with no edit yet: the edit a button makes lands right after its pop-up
+        // goes, so give it a moment, not the whole two seconds (a Continue or Cancel that
+        // edits nothing would otherwise always take them).
+        if (closed && !closedAt) closedAt = [NSDate date];
+        if (closedAt && [[NSDate date] timeIntervalSinceDate:closedAt] > 0.6) break;
+        usleep(40000);
+    }
+    if (pressToken) {
+        BOOL pressed, gone;
+        @synchronized (pressToken) {
+            pressed = [pressToken[@"pressed"] boolValue];
+            gone = [pressToken[@"gone"] boolValue];
+            if (!pressed && !gone) pressToken[@"cancelled"] = @YES;   // too late: never press
+        }
+        if (!pressed) {
+            answer[@"pressed"] = @NO;
+            answer[@"error"] = gone
+                ? @"The pop-up closed before the button was pressed, so nothing was pressed. "
+                  @"detect_dialog() shows what is open now."
+                : @"Final Cut Pro's main thread did not get to the press within 2 s, so it was "
+                  @"called off and nothing was pressed. detect_dialog(), then try again.";
+            return;
+        }
+    }
+    answer[@"dialogClosed"] = @(closed);
+    if (waitForUndo) answer[@"documentChanged"] = @(changed);
+    answer[@"settleMs"] = @((NSInteger)([[NSDate date] timeIntervalSinceDate:start] * 1000.0 + 0.5));
+    if (!closed) {
+        answer[@"note"] = @"The pop-up is still open after the click (it may be validating, or the button "
+                          @"opened something on top of it). detect_dialog() shows what is up now.";
+    }
+}
+
+// The press both click_dialog_button and dismiss_dialog make, in two halves. On the main
+// thread: note the undo state, schedule the press, and keep what the wait needs
+// ({window, waitForUndo, undoBefore, token}; a file panel's cancel: needs only window).
+static NSDictionary *SpliceKit_dialogBeginPress(NSButton *target, NSWindow *window, BOOL callerOnMain) {
+    BOOL waitForUndo = !SpliceKit_dialogButtonMakesNoEdit(target);
+    NSMutableDictionary *press = [NSMutableDictionary dictionary];
+    press[@"window"] = @([window windowNumber]);
+    press[@"waitForUndo"] = @(waitForUndo);
+    if (waitForUndo) press[@"undoBefore"] = SpliceKit_dialogUndoSettleSnapshot();
+    press[@"token"] = SpliceKit_dialogPressSoon(target, callerOnMain);
+    return press;
+}
+
+// Off the main thread: wait for the press and its effect, and give the answer (an error
+// with pressed: false when the press never ran). press nil: nothing to wait for.
+static NSDictionary *SpliceKit_dialogFinishPress(NSMutableDictionary *answer, NSDictionary *press) {
+    if (press) {
+        SpliceKit_dialogSettle(answer, [press[@"window"] integerValue], press[@"undoBefore"],
+                               [press[@"waitForUndo"] boolValue], press[@"token"]);
+    }
+    if (answer[@"error"]) return @{@"error": answer[@"error"], @"pressed": @NO};
+    return answer;
+}
+
+// Every edit Final Cut Pro makes closes an undo group on an FFUndoManager (an add-marker
+// closes two; reads, seeks and the text typed into a pop-up's field close none, and an
+// undo or redo posts its own notification). Counting them tells an edit from no edit even
+// when the new edit has the same undo name as the last one, which comparing names alone
+// could not. The observer is added the first time a click takes a snapshot.
+static _Atomic long sSpliceKitUndoChanges = 0;
+
+static void SpliceKit_dialogObserveUndoChanges(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class ffUndo = NSClassFromString(@"FFUndoManager");
+        void (^count)(NSNotification *) = ^(NSNotification *note) {
+            if (!ffUndo || [note.object isKindOfClass:ffUndo]) sSpliceKitUndoChanges++;
+        };
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        for (NSNotificationName name in @[NSUndoManagerDidCloseUndoGroupNotification,
+                                          NSUndoManagerDidUndoChangeNotification,
+                                          NSUndoManagerDidRedoChangeNotification]) {
+            [center addObserverForName:name object:nil queue:nil usingBlock:count];
+        }
+    });
+}
+
+static NSDictionary *SpliceKit_dialogUndoSettleSnapshot(void) {
+    SpliceKit_dialogObserveUndoChanges();
+    NSNumber *changes = @((long)sSpliceKitUndoChanges);
+    id um = SpliceKit_getUndoManager();
+    if (!um) return @{@"changes": changes, @"canUndo": @NO, @"undoActionName": @""};
+    BOOL canUndo = ((BOOL (*)(id, SEL))objc_msgSend)(um, @selector(canUndo));
+    id undoName = canUndo ? ((id (*)(id, SEL))objc_msgSend)(um, @selector(undoActionName)) : nil;
+    NSString *name = [undoName isKindOfClass:[NSString class]] ? undoName : @"";
+    return @{@"changes": changes, @"canUndo": @(canUndo), @"undoActionName": name};
+}
+
+static BOOL SpliceKit_dialogUndoSettleChanged(NSDictionary *before, NSDictionary *after) {
+    if (!before || !after) return NO;
+    if (![before[@"changes"] isEqual:after[@"changes"]]) return YES;
+    if ([before[@"canUndo"] boolValue] != [after[@"canUndo"] boolValue]) return YES;
+    return ![[before[@"undoActionName"] description] isEqualToString:[after[@"undoActionName"] description]];
+}
+
+// What a response says about the pop-up an action was taken on: an alert's message, a
+// real window title, else the summary of its description (described here when nil).
+static NSString *SpliceKit_dialogLabelFrom(NSWindow *window, NSDictionary *description) {
+    NSAlert *alert = SpliceKitDialog_alertForWindow(window);
+    if (alert.messageText.length) return alert.messageText;
+    NSString *title = [window title];
+    if (title.length && ![title isEqualToString:@"Window"]) return title;
+    NSDictionary *d = description ?: SpliceKitDialog_describe(window, NO);
+    return d[@"summary"] ?: NSStringFromClass([window class]);
+}
+
+static NSString *SpliceKit_dialogLabel(NSWindow *window) {
+    return SpliceKit_dialogLabelFrom(window, nil);
+}
+
+#pragma mark click
+
 NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
-    NSString *buttonTitle = params[@"button"]; // button title to click
-    NSNumber *buttonIndex = params[@"index"];   // or button index (0-based)
+    BOOL callerOnMain = [NSThread isMainThread];
+    NSString *buttonTitle = [params[@"button"] isKindOfClass:[NSString class]] ? params[@"button"] : nil;
+    NSNumber *buttonIndex = [params[@"index"] isKindOfClass:[NSNumber class]] ? params[@"index"] : nil;
+    if (buttonTitle.length == 0) buttonTitle = nil;
+    if (buttonIndex && [buttonIndex integerValue] < 0) buttonIndex = nil;
     if (!buttonTitle && !buttonIndex) {
         return @{@"error": @"button (title) or index parameter required"};
     }
+    NSNumber *dialogIndex = SpliceKit_dialogIndexParam(params[@"dialogIndex"]);
 
-    __block NSDictionary *result = nil;
+    __block NSMutableDictionary *answer = nil;
+    __block NSDictionary *failure = nil;
+    __block NSDictionary *press = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
-            // Find the dialog window (modal > sheet > panel)
-            NSWindow *dialogWindow = [NSApp modalWindow];
+            NSString *error = nil;
+            NSDictionary *candidate = SpliceKitDialog_candidateAtIndex(dialogIndex, &error);
+            if (!candidate) { failure = @{@"error": error ?: @"No dialog found"}; return; }
+            NSWindow *dialogWindow = candidate[@"window"];
 
-            if (!dialogWindow) {
-                // Check for sheets
-                for (NSWindow *window in [NSApp windows]) {
-                    NSWindow *sheet = [window attachedSheet];
-                    if (sheet) { dialogWindow = sheet; break; }
-                }
-            }
+            NSDictionary *els = SpliceKitDialog_collect(dialogWindow);
+            NSArray<NSButton *> *buttons = els[@"buttons"];
+            NSString *resolveError = nil;
+            NSButton *target = SpliceKitDialog_resolveButton(buttons, buttonTitle, buttonIndex, &resolveError);
+            NSString *kind = @"button";
 
-            if (!dialogWindow) {
-                // Check for visible panels
-                for (NSWindow *window in [NSApp windows]) {
-                    if (![window isVisible]) continue;
-                    if ([window isKindOfClass:[NSPanel class]] && ![window isSheet]) {
-                        NSString *className = NSStringFromClass([window class]);
-                        if ([className hasPrefix:@"FF"] || [className containsString:@"Alert"]) {
-                            dialogWindow = window;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (!dialogWindow) {
-                result = @{@"error": @"No dialog found to interact with"};
-                return;
-            }
-
-            // Use BFS to safely find all buttons
-            NSArray<NSButton *> *buttonObjects = SpliceKit_findButtonsInView([dialogWindow contentView]);
-
-            NSButton *targetButton = nil;
-
-            if (buttonTitle) {
-                // Find button by title (case-insensitive)
-                for (NSButton *btn in buttonObjects) {
-                    if ([[btn title] caseInsensitiveCompare:buttonTitle] == NSOrderedSame) {
-                        targetButton = btn;
-                        break;
-                    }
-                }
-                if (!targetButton) {
-                    // Try partial match
-                    for (NSButton *btn in buttonObjects) {
-                        if ([[btn title] localizedCaseInsensitiveContainsString:buttonTitle]) {
-                            targetButton = btn;
-                            break;
-                        }
-                    }
-                }
-            } else if (buttonIndex) {
-                NSInteger idx = [buttonIndex integerValue];
-                if (idx >= 0 && idx < (NSInteger)buttonObjects.count) {
-                    targetButton = buttonObjects[idx];
-                }
-            }
-
-            if (!targetButton && buttonTitle && SpliceKit_windowIsSaveOrOpenPanel(dialogWindow)) {
+            if (!target && buttonTitle && SpliceKit_windowIsSaveOrOpenPanel(dialogWindow)) {
                 if (SpliceKit_filePanelButtonTitleIsConfirm(buttonTitle)) {
-                    result = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
+                    failure = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
                     return;
                 }
                 if (SpliceKit_filePanelButtonTitleIsCancel(buttonTitle) &&
-                    SpliceKit_dispatchFilePanelCancel(dialogWindow)) {
-                    NSMutableDictionary *answer = [@{
-                        @"status": @"ok",
-                        @"clicked": buttonTitle,
-                        @"dispatch": @"panelAction",
-                        @"panelAction": @"cancel:",
-                        @"dialog": [dialogWindow title] ?: @""
-                    } mutableCopy];
-                    SpliceKit_dialogApplySettle(answer, nil, NO);
-                    result = answer;
+                    (answer = SpliceKit_cancelFilePanel(dialogWindow, buttonTitle))) {
+                    press = @{@"window": @([dialogWindow windowNumber])};   // wait for it to close
                     return;
                 }
             }
 
-            if (!targetButton) {
-                NSMutableArray *available = [NSMutableArray array];
-                for (NSButton *btn in buttonObjects) {
-                    [available addObject:[btn title]];
+            // A checkbox or radio button named exactly by its title can be clicked here too.
+            if (!target && buttonTitle) {
+                NSMutableArray *matches = [NSMutableArray array];
+                for (NSButton *cb in els[@"checkboxes"]) {
+                    if ([[[cb title] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]
+                            caseInsensitiveCompare:buttonTitle] == NSOrderedSame) [matches addObject:cb];
                 }
+                if (matches.count == 1) { target = matches[0]; kind = @"checkbox"; }
+            }
+
+            if (!target) {
                 if (SpliceKit_windowIsSaveOrOpenPanel(dialogWindow)) {
-                    result = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
+                    failure = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
                 } else {
-                    result = @{@"error": [NSString stringWithFormat:@"Button '%@' not found. Available: %@",
-                                buttonTitle ?: [buttonIndex stringValue],
-                                [available componentsJoinedByString:@", "]]};
+                    NSMutableDictionary *f = [@{@"error": resolveError ?: @"Button not found"} mutableCopy];
+                    f[@"dialog"] = SpliceKitDialog_shortSummary(SpliceKitDialog_describe(dialogWindow, NO));
+                    failure = f;
                 }
                 return;
             }
-
-            if (![targetButton isEnabled]) {
-                result = @{@"error": [NSString stringWithFormat:@"Button '%@' is disabled", [targetButton title]]};
+            if (![target isEnabled]) {
+                failure = @{@"error": [NSString stringWithFormat:@"Button '%@' is disabled", [target title]]};
                 return;
             }
-
             if (SpliceKit_windowIsSaveOrOpenPanel(dialogWindow) &&
-                SpliceKit_filePanelButtonTitleIsConfirm([targetButton title])) {
-                result = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
+                SpliceKit_filePanelButtonTitleIsConfirm([target title])) {
+                failure = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
                 return;
             }
 
-            BOOL waitForUndo = !SpliceKit_dialogButtonIsCancelLike(targetButton);
-            NSDictionary *undoBefore = waitForUndo ? SpliceKit_dialogUndoSettleSnapshot() : nil;
-            [targetButton performClick:nil];
+            NSString *label = SpliceKit_dialogLabel(dialogWindow);
+            NSUInteger targetIndex = [buttons indexOfObjectIdenticalTo:target];
+            NSAlert *alert = SpliceKitDialog_alertForWindow(dialogWindow);
+            BOOL isAlertButton = alert && [[alert buttons] indexOfObjectIdenticalTo:target] != NSNotFound;
 
-            NSMutableDictionary *answer = [@{@"status": @"ok", @"clicked": [targetButton title],
-                                              @"dialog": [dialogWindow title] ?: @""} mutableCopy];
-            SpliceKit_dialogApplySettle(answer, undoBefore, waitForUndo);
-            result = answer;
+            // A checkbox edits nothing and opens nothing: pressed here, nothing to wait for.
+            if ([kind isEqualToString:@"button"]) press = SpliceKit_dialogBeginPress(target, dialogWindow, callerOnMain);
+            else [target performClick:nil];
+
+            answer = [@{@"status": @"ok", @"clicked": [target title] ?: @"", @"kind": kind,
+                        @"dialog": label ?: @"", @"dialogType": candidate[@"type"] ?: @""} mutableCopy];
+            if (targetIndex != NSNotFound) answer[@"index"] = @(targetIndex);
+            if (isAlertButton) answer[@"returnCode"] = @([target tag]);
         } @catch (NSException *e) {
-            result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
+            failure = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
     });
-    return result ?: @{@"error": @"Dialog click failed"};
+    if (failure) return failure;
+    if (!answer) return @{@"error": @"Dialog click failed"};
+    return SpliceKit_dialogFinishPress(answer, press);
 }
+
+#pragma mark fill / checkbox / popup
 
 NSDictionary *SpliceKit_handleDialogFill(NSDictionary *params) {
     NSString *value = params[@"value"];
-    NSNumber *fieldIndex = params[@"index"] ?: @(0);
-    if (!value) return @{@"error": @"value parameter required"};
+    NSNumber *fieldIndex = [params[@"index"] isKindOfClass:[NSNumber class]] ? params[@"index"] : @(0);
+    if (![value isKindOfClass:[NSString class]]) return @{@"error": @"value parameter required"};
+    NSNumber *dialogIndex = SpliceKit_dialogIndexParam(params[@"dialogIndex"]);
 
     __block NSDictionary *result = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
-            // Find dialog window
-            NSWindow *dialogWindow = [NSApp modalWindow];
-            if (!dialogWindow) {
-                for (NSWindow *window in [NSApp windows]) {
-                    @try {
-                        NSWindow *sheet = [window attachedSheet];
-                        if (sheet) { dialogWindow = sheet; break; }
-                    } @catch (NSException *e) {}
-                }
-            }
-            if (!dialogWindow) {
-                result = @{@"error": @"No dialog found"};
+            NSString *error = nil;
+            NSDictionary *candidate = SpliceKitDialog_candidateAtIndex(dialogIndex, &error);
+            if (!candidate) { result = @{@"error": error ?: @"No dialog found"}; return; }
+            NSWindow *dialogWindow = candidate[@"window"];
+            NSArray<NSTextField *> *fields = SpliceKitDialog_collect(dialogWindow)[@"fields"];
+            NSInteger idx = [fieldIndex integerValue];
+            if (idx < 0 || idx >= (NSInteger)fields.count) {
+                result = @{@"error": [NSString stringWithFormat:@"Field index %ld not found (have %lu fields)",
+                            (long)idx, (unsigned long)fields.count]};
                 return;
             }
-
-            // Use the collectUIElements function which has full safety
-            NSMutableArray *buttons = [NSMutableArray array];
-            NSMutableArray *textFields = [NSMutableArray array];
-            NSMutableArray *labels = [NSMutableArray array];
-            NSMutableArray *checkboxes = [NSMutableArray array];
-            NSMutableArray *popups = [NSMutableArray array];
-
-            SpliceKit_collectUIElements([dialogWindow contentView], buttons, textFields,
-                                        labels, checkboxes, popups, 0);
-
-            // textFields array already contains only editable fields (from collectUIElements)
-            // But we need the actual NSTextField objects, not dicts.
-            // So let's find them differently - use the first responder chain.
-
-            // Simple approach: find editable text fields using a breadth-first search
-            // with maximum safety
-            NSMutableArray *editableFields = [NSMutableArray array];
-            NSMutableArray *queue = [NSMutableArray arrayWithObject:[dialogWindow contentView]];
-
-            while (queue.count > 0 && editableFields.count < 20) {
-                NSView *current = queue[0];
-                [queue removeObjectAtIndex:0];
-                if (!current) continue;
-
-                @try {
-                    if ([current isKindOfClass:[NSTextField class]]) {
-                        NSTextField *tf = (NSTextField *)current;
-                        // Use respondsToSelector as extra safety
-                        if ([tf respondsToSelector:@selector(isEditable)] &&
-                            [tf respondsToSelector:@selector(setStringValue:)]) {
-                            BOOL editable = NO;
-                            @try { editable = [tf isEditable]; } @catch (NSException *e) {}
-                            if (editable) {
-                                [editableFields addObject:tf];
-                            }
-                        }
-                    }
-
-                    // Add child views to queue (BFS)
-                    NSArray *subs = SpliceKit_safeSubviews(current);
-                    if (subs) {
-                        [queue addObjectsFromArray:subs];
-                    }
-                } @catch (NSException *e) {
-                    // Skip this view entirely
-                }
-            }
-
-            NSInteger idx = [fieldIndex integerValue];
-            if (idx >= 0 && idx < (NSInteger)editableFields.count) {
-                NSTextField *field = editableFields[idx];
-                @try {
-                    [field setStringValue:value];
-                    result = @{@"status": @"ok", @"field": @(idx), @"value": value};
-                } @catch (NSException *e) {
-                    result = @{@"error": [NSString stringWithFormat:@"Cannot set field: %@", e.reason]};
-                }
-            } else {
-                result = @{@"error": [NSString stringWithFormat:@"Field index %ld not found (have %lu fields)",
-                            (long)idx, (unsigned long)editableFields.count]};
+            NSTextField *field = fields[(NSUInteger)idx];
+            @try {
+                [field setStringValue:value];
+                result = @{@"status": @"ok", @"field": @(idx), @"value": value,
+                           @"dialog": SpliceKit_dialogLabel(dialogWindow) ?: @""};
+            } @catch (NSException *e) {
+                result = @{@"error": [NSString stringWithFormat:@"Cannot set field: %@", e.reason]};
             }
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
@@ -868,72 +660,42 @@ NSDictionary *SpliceKit_handleDialogFill(NSDictionary *params) {
 }
 
 NSDictionary *SpliceKit_handleDialogCheckbox(NSDictionary *params) {
-    NSString *checkboxTitle = params[@"checkbox"];
-    NSNumber *indexParam = params[@"index"];
-    NSNumber *checked = params[@"checked"]; // YES/NO
-    if (!checkboxTitle && !indexParam) {
+    NSString *checkboxTitle = [params[@"checkbox"] isKindOfClass:[NSString class]] ? params[@"checkbox"] : nil;
+    NSNumber *indexParam = [params[@"index"] isKindOfClass:[NSNumber class]] ? params[@"index"] : nil;
+    NSNumber *checked = params[@"checked"]; // YES/NO; absent = toggle
+    if (checkboxTitle.length == 0 && !indexParam) {
         return @{@"error": @"checkbox (title) or index parameter required"};
     }
+    NSNumber *dialogIndex = SpliceKit_dialogIndexParam(params[@"dialogIndex"]);
 
     __block NSDictionary *result = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
-            NSWindow *dialogWindow = [NSApp modalWindow];
-            if (!dialogWindow) {
-                for (NSWindow *window in [NSApp windows]) {
-                    NSWindow *sheet = [window attachedSheet];
-                    if (sheet) { dialogWindow = sheet; break; }
-                }
-            }
-            if (!dialogWindow) { result = @{@"error": @"No dialog found"}; return; }
-
-            // Collect every checkbox first, in the same order detect_dialog reports
-            // them, so an index from that listing selects the same control and a miss
-            // can say what was actually there. Iterative walk: a recursive one over a
-            // deep view tree is what used to segfault this handler.
-            NSMutableArray<NSButton *> *found = [NSMutableArray array];
-            const NSUInteger kMaxDialogViewNodes = 8192;
-            NSMutableArray *stack = [NSMutableArray array];
-            NSView *rootView = [dialogWindow contentView];
-            NSArray *rootSubs = rootView ? SpliceKit_safeSubviews(rootView) : nil;
-            if (rootSubs) {
-                for (NSInteger i = (NSInteger)rootSubs.count - 1; i >= 0; i--) {
-                    NSView *v = rootSubs[i];
-                    if (v) [stack addObject:v];
-                }
-            }
-            NSUInteger visited = 0;
-            while (stack.count > 0 && visited < kMaxDialogViewNodes) {
-                NSView *subview = stack.lastObject;
-                [stack removeLastObject];
-                visited++;
-                @try {
-                    if ([subview isKindOfClass:[NSButton class]]) {
-                        NSButton *btn = (NSButton *)subview;
-                        BOOL isRadio = NO;
-                        if (SpliceKit_buttonIsCheckboxLike(btn, &isRadio)) {
-                            [found addObject:btn];
-                        }
-                    }
-                    NSArray *subs = SpliceKit_safeSubviews(subview);
-                    if (subs) {
-                        for (NSInteger i = (NSInteger)subs.count - 1; i >= 0; i--) {
-                            NSView *child = subs[i];
-                            if (child) [stack addObject:child];
-                        }
-                    }
-                } @catch (NSException *e) {
-                    // Skip this view
-                }
-            }
+            NSString *error = nil;
+            NSDictionary *candidate = SpliceKitDialog_candidateAtIndex(dialogIndex, &error);
+            if (!candidate) { result = @{@"error": error ?: @"No dialog found"}; return; }
+            NSWindow *dialogWindow = candidate[@"window"];
+            NSArray<NSButton *> *found = SpliceKitDialog_collect(dialogWindow)[@"checkboxes"];
 
             NSButton *targetCB = nil;
+            NSString *ambiguity = nil;
             if (checkboxTitle.length > 0) {
+                NSMutableArray *exact = [NSMutableArray array], *partial = [NSMutableArray array];
                 for (NSButton *btn in found) {
-                    if ([[btn title] localizedCaseInsensitiveContainsString:checkboxTitle]) {
-                        targetCB = btn;
-                        break;
+                    NSString *t = [btn title] ?: @"";
+                    if ([t caseInsensitiveCompare:checkboxTitle] == NSOrderedSame) [exact addObject:btn];
+                    else if ([t localizedCaseInsensitiveContainsString:checkboxTitle]) [partial addObject:btn];
+                }
+                NSArray *pool = exact.count ? exact : partial;
+                if (pool.count == 1) targetCB = pool[0];
+                else if (pool.count > 1) {
+                    NSMutableArray *names = [NSMutableArray array];
+                    for (NSButton *b in pool) {
+                        [names addObject:[NSString stringWithFormat:@"%lu \"%@\"",
+                                          (unsigned long)[found indexOfObjectIdenticalTo:b], [b title] ?: @""]];
                     }
+                    ambiguity = [NSString stringWithFormat:@"'%@' matches more than one checkbox: %@. Pass index.",
+                                 checkboxTitle, [names componentsJoinedByString:@", "]];
                 }
             } else {
                 NSInteger idx = [indexParam integerValue];
@@ -942,36 +704,25 @@ NSDictionary *SpliceKit_handleDialogCheckbox(NSDictionary *params) {
 
             if (!targetCB) {
                 NSMutableArray *available = [NSMutableArray array];
-                for (NSButton *btn in found) {
-                    [available addObject:[btn title] ?: @""];
-                }
+                for (NSButton *btn in found) [available addObject:[btn title] ?: @""];
                 result = @{
-                    @"error": checkboxTitle.length > 0
+                    @"error": ambiguity ?: (checkboxTitle.length > 0
                         ? [NSString stringWithFormat:@"Checkbox '%@' not found", checkboxTitle]
-                        : [NSString stringWithFormat:@"No checkbox at index %@", indexParam],
+                        : [NSString stringWithFormat:@"No checkbox at index %@", indexParam]),
                     @"available": available,
-                    @"dialog": [dialogWindow title] ?: NSStringFromClass([dialogWindow class]),
+                    @"dialog": SpliceKit_dialogLabel(dialogWindow) ?: @"",
                 };
                 return;
             }
 
-            if (checked) {
-                [targetCB setState:[checked boolValue] ? NSControlStateValueOn : NSControlStateValueOff];
-                // setState: alone updates the control but does not run its action, so
-                // a sheet that enables its OK button from the action never sees it.
-                @try {
-                    SEL action = [targetCB action];
-                    id target = [targetCB target];
-                    if (action && target) {
-                        ((void (*)(id, SEL, id))objc_msgSend)(target, action, targetCB);
-                    }
-                } @catch (NSException *e) {}
-            } else {
-                [targetCB performClick:nil];
-            }
+            // A click, the way a person sets it: it runs the checkbox's action, through
+            // the responder chain when it has no target, so a sheet that shows or enables
+            // controls from that action sees it. checked: only when it is not already so.
+            BOOL isOn = [targetCB state] == NSControlStateValueOn;
+            if (!checked || isOn != [checked boolValue]) [targetCB performClick:nil];
             result = @{@"status": @"ok", @"checkbox": [targetCB title] ?: @"",
-                      @"checked": @([targetCB state] == NSControlStateValueOn),
-                      @"checkboxCount": @(found.count)};
+                       @"checked": @((BOOL)([targetCB state] == NSControlStateValueOn)),
+                       @"checkboxCount": @(found.count)};
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
@@ -981,75 +732,50 @@ NSDictionary *SpliceKit_handleDialogCheckbox(NSDictionary *params) {
 
 NSDictionary *SpliceKit_handleDialogPopup(NSDictionary *params) {
     NSString *selection = params[@"select"]; // item title to select
-    NSNumber *popupIndex = params[@"popupIndex"] ?: @(0); // which popup (if multiple)
-    if (!selection) return @{@"error": @"select parameter required"};
+    NSNumber *popupIndex = [params[@"popupIndex"] isKindOfClass:[NSNumber class]] ? params[@"popupIndex"] : @(0);
+    if (![selection isKindOfClass:[NSString class]]) return @{@"error": @"select parameter required"};
+    NSNumber *dialogIndex = SpliceKit_dialogIndexParam(params[@"dialogIndex"]);
 
     __block NSDictionary *result = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
-            NSWindow *dialogWindow = [NSApp modalWindow];
-            if (!dialogWindow) {
-                for (NSWindow *window in [NSApp windows]) {
-                    NSWindow *sheet = [window attachedSheet];
-                    if (sheet) { dialogWindow = sheet; break; }
-                }
-            }
-            if (!dialogWindow) { result = @{@"error": @"No dialog found"}; return; }
-
-            NSMutableArray *popups = [NSMutableArray array];
-            const NSUInteger kMaxDialogViewNodes = 8192;
-            NSMutableArray *stack = [NSMutableArray array];
-            NSView *rootView = [dialogWindow contentView];
-            NSArray *rootSubs = rootView ? SpliceKit_safeSubviews(rootView) : nil;
-            if (rootSubs) {
-                for (NSInteger i = (NSInteger)rootSubs.count - 1; i >= 0; i--) {
-                    NSView *v = rootSubs[i];
-                    if (v) [stack addObject:v];
-                }
-            }
-            NSUInteger visited = 0;
-            while (stack.count > 0 && visited < kMaxDialogViewNodes) {
-                NSView *subview = stack.lastObject;
-                [stack removeLastObject];
-                visited++;
-                @try {
-                    if ([subview isKindOfClass:[NSPopUpButton class]]) {
-                        [popups addObject:subview];
-                    }
-                    NSArray *subs = SpliceKit_safeSubviews(subview);
-                    if (subs) {
-                        for (NSInteger i = (NSInteger)subs.count - 1; i >= 0; i--) {
-                            NSView *child = subs[i];
-                            if (child) [stack addObject:child];
-                        }
-                    }
-                } @catch (NSException *e) {
-                    // Skip this view
-                }
-            }
+            NSString *error = nil;
+            NSDictionary *candidate = SpliceKitDialog_candidateAtIndex(dialogIndex, &error);
+            if (!candidate) { result = @{@"error": error ?: @"No dialog found"}; return; }
+            NSArray<NSPopUpButton *> *popups = SpliceKitDialog_collect(candidate[@"window"])[@"popups"];
 
             NSInteger idx = [popupIndex integerValue];
-            if (idx >= 0 && idx < (NSInteger)popups.count) {
-                NSPopUpButton *popup = popups[idx];
-                [popup selectItemWithTitle:selection];
-                if ([popup selectedItem]) {
-                    // Trigger the action
-                    if ([popup action]) {
-                        ((void (*)(id, SEL, id))objc_msgSend)([popup target], [popup action], popup);
-                    }
-                    result = @{@"status": @"ok", @"selected": selection, @"popupIndex": @(idx)};
-                } else {
-                    NSMutableArray *available = [NSMutableArray array];
-                    for (NSMenuItem *item in [popup itemArray]) {
-                        if (![item isSeparatorItem]) [available addObject:[item title]];
-                    }
-                    result = @{@"error": [NSString stringWithFormat:@"Item '%@' not found. Available: %@",
-                                selection, [available componentsJoinedByString:@", "]]};
-                }
-            } else {
+            if (idx < 0 || idx >= (NSInteger)popups.count) {
                 result = @{@"error": [NSString stringWithFormat:@"Popup index %ld not found (have %lu)",
                             (long)idx, (unsigned long)popups.count]};
+                return;
             }
+            NSPopUpButton *popup = popups[(NSUInteger)idx];
+            NSMenuItem *before = [popup selectedItem];
+            NSMenuItem *item = [popup itemWithTitle:selection];
+            if (!item) {
+                for (NSMenuItem *candidateItem in [popup itemArray]) {
+                    if ([[candidateItem title] caseInsensitiveCompare:selection] == NSOrderedSame) {
+                        item = candidateItem; break;
+                    }
+                }
+            }
+            if (!item || [item isSeparatorItem]) {
+                NSMutableArray *available = [NSMutableArray array];
+                for (NSMenuItem *i in [popup itemArray]) {
+                    if (![i isSeparatorItem]) [available addObject:[i title]];
+                }
+                result = @{@"error": [NSString stringWithFormat:@"Item '%@' not found. Available: %@",
+                            selection, [available componentsJoinedByString:@", "]]};
+                return;
+            }
+            [popup selectItem:item];
+            // Run the action the way a user's choice would.
+            if ([popup action]) {
+                [NSApp sendAction:[popup action] to:[popup target] from:popup];
+            }
+            result = @{@"status": @"ok", @"selected": [item title] ?: selection, @"popupIndex": @(idx),
+                       @"changed": @((BOOL)(before != item))};
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
@@ -1057,205 +783,87 @@ NSDictionary *SpliceKit_handleDialogPopup(NSDictionary *params) {
     return result ?: @{@"error": @"Popup select failed"};
 }
 
-// BFS helper to find buttons safely in a view hierarchy
-static NSWindow *SpliceKit_findDialogWindow(void) {
-    NSWindow *dialogWindow = [NSApp modalWindow];
-    if (!dialogWindow) {
-        for (NSWindow *window in [NSApp windows]) {
-            @try {
-                NSWindow *sheet = [window attachedSheet];
-                if (sheet) { dialogWindow = sheet; break; }
-            } @catch (NSException *e) {}
-        }
-    }
-    return dialogWindow;
-}
-
-static NSDictionary *SpliceKit_dialogUndoSettleSnapshot(void) {
-    id um = SpliceKit_getUndoManager();
-    if (!um) return @{@"canUndo": @NO, @"undoActionName": @""};
-    BOOL canUndo = ((BOOL (*)(id, SEL))objc_msgSend)(um, @selector(canUndo));
-    id undoName = canUndo ? ((id (*)(id, SEL))objc_msgSend)(um, @selector(undoActionName)) : nil;
-    NSString *name = [undoName isKindOfClass:[NSString class]] ? undoName : @"";
-    return @{@"canUndo": @(canUndo), @"undoActionName": name};
-}
-
-static BOOL SpliceKit_dialogUndoSettleChanged(NSDictionary *before, NSDictionary *after) {
-    if (!before || !after) return NO;
-    if ([before[@"canUndo"] boolValue] != [after[@"canUndo"] boolValue]) return YES;
-    return ![[before[@"undoActionName"] description] isEqualToString:[after[@"undoActionName"] description]];
-}
-
-// After a dialog button click: spin the main run loop until the dialog is gone and, when
-// waitForUndo is YES, the library undo snapshot differs (bounded at 2s).
-static void SpliceKit_dialogApplySettle(NSMutableDictionary *result, NSDictionary *undoBefore,
-                                        BOOL waitForUndo) {
-    if (result[@"error"]) return;
-    NSDate *start = [NSDate date];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
-    while ([deadline timeIntervalSinceNow] > 0.0) {
-        BOOL dialogGone = (SpliceKit_findDialogWindow() == nil);
-        if (!waitForUndo) {
-            if (dialogGone) {
-                result[@"settled"] = @YES;
-                result[@"settleMs"] = @0;
-                return;
-            }
-        } else if (dialogGone && SpliceKit_dialogUndoSettleChanged(undoBefore, SpliceKit_dialogUndoSettleSnapshot())) {
-            NSInteger ms = (NSInteger)([[NSDate date] timeIntervalSinceDate:start] * 1000.0 + 0.5);
-            result[@"settled"] = @YES;
-            result[@"settleMs"] = @(ms);
-            return;
-        }
-        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
-    }
-    result[@"settled"] = @NO;
-}
-
-static BOOL SpliceKit_dialogButtonIsCancelLike(NSButton *btn) {
-    @try {
-        NSString *keyEq = [btn keyEquivalent] ?: @"";
-        NSString *title = [btn title] ?: @"";
-        return [keyEq isEqualToString:@"\033"] ||
-               [title caseInsensitiveCompare:@"Cancel"] == NSOrderedSame ||
-               [title caseInsensitiveCompare:@"Don't Save"] == NSOrderedSame;
-    } @catch (NSException *e) { return NO; }
-}
-
-static NSButton *SpliceKit_findCancelDialogButton(NSArray<NSButton *> *allButtons) {
-    for (NSButton *btn in allButtons) {
-        if (SpliceKit_dialogButtonIsCancelLike(btn)) return btn;
-    }
-    return nil;
-}
-
-static NSButton *SpliceKit_findDefaultDialogButton(NSArray<NSButton *> *allButtons) {
-    for (NSButton *btn in allButtons) {
-        @try {
-            if ([[btn keyEquivalent] isEqualToString:@"\r"] && [btn isEnabled]) return btn;
-        } @catch (NSException *e) {}
-    }
-    for (NSButton *btn in allButtons) {
-        @try {
-            NSString *title = [btn title] ?: @"";
-            if (([title caseInsensitiveCompare:@"OK"] == NSOrderedSame ||
-                 [title caseInsensitiveCompare:@"Done"] == NSOrderedSame ||
-                 [title caseInsensitiveCompare:@"Share"] == NSOrderedSame) &&
-                [btn isEnabled]) {
-                return btn;
-            }
-        } @catch (NSException *e) {}
-    }
-    return nil;
-}
-
-static NSArray<NSButton *> *SpliceKit_findButtonsInView(NSView *root) {
-    NSMutableArray<NSButton *> *found = [NSMutableArray array];
-    if (!root) return found;
-    NSMutableArray<NSView *> *queue = [NSMutableArray arrayWithObject:root];
-    while (queue.count > 0 && found.count < 50) {
-        NSView *current = queue[0];
-        [queue removeObjectAtIndex:0];
-        if (!current) continue;
-        @try {
-            if ([current isKindOfClass:[NSButton class]]) {
-                NSButton *btn = (NSButton *)current;
-                if ([btn respondsToSelector:@selector(title)] && [btn title].length > 0) {
-                    [found addObject:btn];
-                }
-            }
-            NSArray *subs = SpliceKit_safeSubviews(current);
-            if (subs) [queue addObjectsFromArray:subs];
-        } @catch (NSException *e) {}
-    }
-    return found;
-}
+#pragma mark dismiss
 
 NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
-    NSString *action = params[@"action"] ?: @"cancel";
+    BOOL callerOnMain = [NSThread isMainThread];
+    NSString *action = [params[@"action"] isKindOfClass:[NSString class]]
+        ? [params[@"action"] lowercaseString] : @"cancel";
+    if ([action isEqualToString:@"ok"]) action = @"default";
+    // Anything else is refused: an unknown word must never say yes to the pop-up.
+    if (![action isEqualToString:@"cancel"] && ![action isEqualToString:@"default"]) {
+        return @{@"error": [NSString stringWithFormat:
+            @"Unknown action '%@': use \"cancel\" (only a real Cancel button) or \"default\" "
+            @"(its default button).", params[@"action"]]};
+    }
+    NSNumber *dialogIndex = SpliceKit_dialogIndexParam(params[@"dialogIndex"]);
 
-    __block NSDictionary *result = nil;
+    __block NSMutableDictionary *answer = nil;
+    __block NSDictionary *failure = nil;
+    __block NSDictionary *press = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
-            NSWindow *dialogWindow = SpliceKit_findDialogWindow();
-            if (!dialogWindow) {
-                result = @{@"error": @"No dialog to dismiss"};
-                return;
-            }
+            NSString *error = nil;
+            NSDictionary *candidate = SpliceKitDialog_candidateAtIndex(dialogIndex, &error);
+            if (!candidate) { failure = @{@"error": error ?: @"No dialog to dismiss"}; return; }
+            NSWindow *dialogWindow = candidate[@"window"];
 
             if (SpliceKit_windowIsSaveOrOpenPanel(dialogWindow)) {
                 if (![action isEqualToString:@"cancel"]) {
-                    result = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
-                    return;
+                    failure = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
+                } else if ((answer = SpliceKit_cancelFilePanel(dialogWindow, @"Cancel"))) {
+                    press = @{@"window": @([dialogWindow windowNumber])};   // wait for it to close
+                } else {
+                    failure = @{@"error": @"Save/open panel did not respond to cancel:"};
                 }
-                if (SpliceKit_dispatchFilePanelCancel(dialogWindow)) {
-                    result = @{@"status": @"ok", @"action": @"cancel", @"dispatch": @"panelAction",
-                                 @"panelAction": @"cancel:"};
-                    return;
-                }
-                result = @{@"error": @"Save/open panel did not respond to cancel:"};
                 return;
             }
 
-            NSArray<NSButton *> *allButtons = SpliceKit_findButtonsInView([dialogWindow contentView]);
-            NSMutableDictionary *answer = nil;
-            NSDictionary *undoBefore = nil;
-            BOOL waitForUndo = NO;
+            NSDictionary *description = SpliceKitDialog_describe(dialogWindow, NO);
+            NSArray<NSButton *> *buttons = SpliceKitDialog_collect(dialogWindow)[@"buttons"];
+            NSArray *buttonInfo = description[@"buttons"];
+            NSButton *target = nil;
 
             if ([action isEqualToString:@"cancel"]) {
-                NSButton *cancelBtn = SpliceKit_findCancelDialogButton(allButtons);
-                if (cancelBtn) {
-                    [cancelBtn performClick:nil];
-                    answer = [@{@"status": @"ok", @"action": @"cancel", @"clicked": [cancelBtn title]} mutableCopy];
-                    waitForUndo = NO;
-                } else if (SpliceKit_dispatchFilePanelCancel(dialogWindow)) {
-                    answer = [@{@"status": @"ok", @"action": @"cancel", @"dispatch": @"panelAction",
-                                 @"panelAction": @"cancel:"} mutableCopy];
-                    waitForUndo = NO;
-                } else {
-                    [dialogWindow performClose:nil];
-                    if (!SpliceKit_findDialogWindow()) {
-                        answer = [@{@"status": @"ok", @"action": @"close"} mutableCopy];
-                        waitForUndo = NO;
-                    } else {
-                        NSWindow *stillOpen = SpliceKit_findDialogWindow();
-                        NSArray<NSButton *> *remaining = SpliceKit_findButtonsInView([stillOpen contentView]);
-                        NSButton *defaultBtn = SpliceKit_findDefaultDialogButton(remaining);
-                        if (defaultBtn) {
-                            undoBefore = SpliceKit_dialogUndoSettleSnapshot();
-                            [defaultBtn performClick:nil];
-                            answer = [@{@"status": @"ok", @"action": @"cancel", @"clicked": [defaultBtn title],
-                                         @"fellBackToDefault": @YES} mutableCopy];
-                            waitForUndo = YES;
-                        } else if (SpliceKit_dispatchFilePanelCancel(dialogWindow)) {
-                            answer = [@{@"status": @"ok", @"action": @"cancel", @"dispatch": @"panelAction",
-                                         @"panelAction": @"cancel:"} mutableCopy];
-                            waitForUndo = NO;
-                        } else {
-                            result = @{@"error": @"No Cancel or default button found"};
-                            return;
-                        }
-                    }
+                // Only a real Cancel: the button marked isCancel (Escape, or titled Cancel).
+                // "Don't Save" is not a cancel -- it discards changes.
+                for (NSUInteger i = 0; i < buttons.count && i < buttonInfo.count; i++) {
+                    if ([buttonInfo[i][@"isCancel"] boolValue]) { target = buttons[i]; break; }
+                }
+                if (!target) {
+                    // Never fall back to the default button: it says yes to whatever the
+                    // pop-up asks, and nobody chose that. Nor to closing the window: a modal
+                    // window closed with -performClose: leaves its modal session running,
+                    // with nothing on screen to answer.
+                    failure = @{@"error": [NSString stringWithFormat:
+                        @"This pop-up has no Cancel button, so dismiss_dialog did not press anything: %@. "
+                        @"Choose one and press it with click_dialog_button.",
+                        SpliceKitDialog_oneLine(description)],
+                        @"dialog": SpliceKitDialog_shortSummary(description)};
+                    return;
                 }
             } else {
-                NSButton *targetBtn = SpliceKit_findDefaultDialogButton(allButtons);
-                if (targetBtn) {
-                    undoBefore = SpliceKit_dialogUndoSettleSnapshot();
-                    [targetBtn performClick:nil];
-                    answer = [@{@"status": @"ok", @"action": action, @"clicked": [targetBtn title]} mutableCopy];
-                    waitForUndo = YES;
-                } else {
-                    result = @{@"error": @"No default/OK button found"};
+                for (NSUInteger i = 0; i < buttons.count && i < buttonInfo.count; i++) {
+                    if ([buttonInfo[i][@"isDefault"] boolValue] && [buttons[i] isEnabled]) { target = buttons[i]; break; }
+                }
+                if (!target) {
+                    failure = @{@"error": [NSString stringWithFormat:
+                        @"This pop-up has no default button: %@. Press one with click_dialog_button.",
+                        SpliceKitDialog_oneLine(description)]};
                     return;
                 }
             }
 
-            SpliceKit_dialogApplySettle(answer, undoBefore, waitForUndo);
-            result = answer;
+            press = SpliceKit_dialogBeginPress(target, dialogWindow, callerOnMain);
+            answer = [@{@"status": @"ok", @"action": action, @"clicked": [target title] ?: @"",
+                        @"dialog": SpliceKit_dialogLabelFrom(dialogWindow, description) ?: @""} mutableCopy];
+            NSUInteger idx = [buttons indexOfObjectIdenticalTo:target];
+            if (idx != NSNotFound) answer[@"index"] = @(idx);
         } @catch (NSException *e) {
-            result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
+            failure = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
     });
-    return result ?: @{@"error": @"Dismiss failed"};
+    if (failure) return failure;
+    if (!answer) return @{@"error": @"Dismiss failed"};
+    return SpliceKit_dialogFinishPress(answer, press);
 }

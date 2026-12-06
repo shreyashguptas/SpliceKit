@@ -206,13 +206,21 @@ NSDictionary *SpliceKit_makeFilePanelDialogPendingDictionary(NSString *action, N
     };
     out[@"note"] = [NSString stringWithFormat:
         @"Final Cut Pro opened (or is opening) a modal save/open file panel after %@. "
-        @"While it is open the bridge cannot serve main-thread RPC (detect_dialog, timeline edits, etc.); "
-        @"bridge_alive still responds. Save/open panels cannot be confirmed from the bridge — only "
-        @"dismiss_dialog(action=\"cancel\") or click_dialog_button(\"Cancel\") closes them. "
-        @"Complete the panel in FCP, or cancel and use a tool that takes an explicit path instead.",
+        @"Edits are refused while it is open; reads still answer, and detect_dialog() shows it. "
+        @"A save/open panel cannot be confirmed from the bridge: dismiss_dialog() cancels it, "
+        @"and saving needs a person at the Mac (or a tool that takes an explicit path).",
         action ?: @"this action"];
     return out;
 }
+
+// New Project, New Event and New Library: the action is sent without waiting, so the
+// window it opens comes after the handler returns. Report what actually opened. This used
+// to say "a save/open file panel" every time, but New Project and New Event are sheets
+// (Project Name, In Event, Video...) that detect_dialog reads and fill_dialog_field /
+// click_dialog_button answer; only New Library is a Save panel. Watched from this (the
+// bridge) thread for up to 1.5 s; a main thread that stops answering is reported as the
+// file panel it most likely is.
+static NSDictionary *SpliceKit_withPendingDialog(NSDictionary *result, NSDictionary *dialog, NSString *action);
 
 NSDictionary *SpliceKit_annotateCreateActionFilePanelPending(NSDictionary *result, NSString *action) {
     if (![result isKindOfClass:[NSDictionary class]]) return result;
@@ -224,7 +232,22 @@ NSDictionary *SpliceKit_annotateCreateActionFilePanelPending(NSDictionary *resul
         }
         return result;
     }
-    return SpliceKit_makeFilePanelDialogPendingDictionary(action, result);
+    if ([NSThread isMainThread]) return SpliceKit_annotatePendingDialog(result, action);
+    __block NSDictionary *dialog = nil;
+    for (int i = 0; i < 15 && !dialog; i++) {
+        if (i > 0) [NSThread sleepForTimeInterval:0.1];
+        BOOL answered = SpliceKit_executeOnMainThreadWithTimeout(^{
+            @try { dialog = SpliceKit_frontBlockingDialogOnMain(); } @catch (NSException *e) {}
+        }, 1.0, NO);
+        if (!answered) return SpliceKit_makeFilePanelDialogPendingDictionary(action, result);
+    }
+    if (!dialog) {
+        NSMutableDictionary *out = [result mutableCopy];
+        out[@"note"] = [NSString stringWithFormat:@"Nothing opened within 1.5 s of %@; "
+            @"detect_dialog() shows the window when Final Cut Pro puts it up.", action ?: @"this action"];
+        return out;
+    }
+    return SpliceKit_withPendingDialog(result, dialog, action);
 }
 
 NSDictionary *SpliceKit_annotatePendingDialog(NSDictionary *result, NSString *action) {
@@ -236,41 +259,32 @@ NSDictionary *SpliceKit_annotatePendingDialog(NSDictionary *result, NSString *ac
             for (int pass = 0; pass < passes && !dialog; pass++) {
                 // A sheet is attached on the next run-loop turn; give it one short one.
                 if (pass == 1) [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-                NSWindow *modal = [NSApp modalWindow];
-                if (modal) {
-                    NSMutableDictionary *d = [SpliceKit_describeWindow(modal) mutableCopy];
-                    d[@"type"] = @"modal";
-                    dialog = d;
-                    break;
-                }
-                for (NSWindow *w in [NSApp windows]) {
-                    NSWindow *sheet = [w attachedSheet];
-                    if (!sheet || ![sheet isVisible]) continue;
-                    NSMutableDictionary *d = [SpliceKit_describeWindow(sheet) mutableCopy];
-                    d[@"type"] = @"sheet";
-                    d[@"parentWindow"] = [w title] ?: @"";
-                    dialog = d;
-                    break;
-                }
+                dialog = SpliceKit_frontBlockingDialogOnMain();
             }
         } @catch (NSException *e) { dialog = nil; }
     });
     if (!dialog) return result;
+    return SpliceKit_withPendingDialog(result, dialog, action);
+}
+
+// `result` with the pop-up `dialog` (as SpliceKit_frontBlockingDialogOnMain describes it)
+// that is open after `action`: dialogPending, the dialog, and a note naming it.
+static NSDictionary *SpliceKit_withPendingDialog(NSDictionary *result, NSDictionary *dialog, NSString *action) {
     NSMutableDictionary *out = [result mutableCopy];
     out[@"dialogPending"] = @YES;
     out[@"dialog"] = dialog;
-    // Named by its title when it has a real one, else by the summary describeWindow built
+    // Named by its title when it has a real one, else by the summary the reader built
     // from its fields or buttons (QA run 3: the Compound Clip Name sheet is titled "Window").
     NSString *title = [dialog[@"title"] isKindOfClass:[NSString class]] ? dialog[@"title"] : @"";
     NSString *summary = [dialog[@"summary"] isKindOfClass:[NSString class]] ? dialog[@"summary"] : @"";
     NSString *label = (summary.length > 0 && ![summary isEqualToString:title]) ? summary
         : (title.length > 0 ? [NSString stringWithFormat:@"\"%@\"", title] : @"");
     NSString *filePanelHint = [dialog[@"isFilePanel"] boolValue]
-        ? @" Save/open panels cannot be confirmed from the bridge (only cancel: works); dismiss_dialog(action=\"cancel\") cancels. "
+        ? @" A save/open panel cannot be confirmed from the bridge: dismiss_dialog() cancels it, "
+          @"and saving needs a person at the Mac."
         : @"";
     out[@"note"] = [NSString stringWithFormat:
         @"Final Cut Pro has a %@ open%@ after this action; nothing changes on the timeline until it is answered.%@ "
-        @"While a modal save/open panel is up, main-thread bridge calls may time out; bridge_alive still responds. "
         @"detect_dialog() shows its fields and buttons; fill_dialog_field / click_dialog_button / dismiss_dialog answer it.",
         dialog[@"type"], label.length ? [NSString stringWithFormat:@" (%@)", label] : @"", filePanelHint];
     SpliceKit_log(@"[Action] %@: a %@ is open afterwards (%@)", action, dialog[@"type"], label);

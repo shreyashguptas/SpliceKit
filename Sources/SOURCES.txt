@@ -20,6 +20,7 @@ Media/SpliceKitMediaExtensionGuard.m
 Media/SpliceKitVP9.mm
 Media/SpliceKitMKV.m
 Bridge/SpliceKitServer.m
+Bridge/SpliceKitDialogReader.m
 Bridge/SpliceKitServerUtil.m
 Bridge/SpliceKitServerRuntime.m
 Bridge/SpliceKitServerRuntimeExport.m

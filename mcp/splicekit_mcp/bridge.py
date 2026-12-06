@@ -136,7 +136,9 @@ class BridgeConnection:
         # waits on FCP's main thread delays the calls queued behind it (by design: there
         # is one bridge and one socket, and interleaving frames would be worse).
         with self._lock:
-            return self._call_locked(method, params, timeout)
+            result = self._call_locked(method, params, timeout)
+        _remember_pending_dialog(method, result)
+        return result
 
     def _call_locked(self, method: str, params: dict, timeout: float = None) -> dict:
         try:
@@ -218,6 +220,56 @@ def _explain_bridge_error(method: str, error):
     return error
 
 
+# -- The pop-up note --
+#
+# The bridge adds `pendingDialog` (message, buttons) to any answer given while Final Cut
+# Pro shows an alert, sheet or modal window. Every bridge call a tool makes records it
+# here, per thread (the SDK runs each tool call in its own worker thread), and the tool
+# wrapper in registry.py puts one plain line at the top of the tool's text, so a caller
+# that only reads still learns that FCP is waiting on an answer.
+
+_PENDING = threading.local()
+
+# Answer off the main thread without looking for pop-ups: they say nothing either way.
+# Keep in step with `answersOffMain` in Sources/Bridge/SpliceKitServer.m.
+_NO_DIALOG_CHECK_PREFIXES = ("bridge.", "events.", "async.")
+_NO_DIALOG_CHECK_METHODS = {"fcpxml.importStatus", "dialog.detect"}
+
+
+def _remember_pending_dialog(method: str, result) -> None:
+    if method.startswith(_NO_DIALOG_CHECK_PREFIXES) or method in _NO_DIALOG_CHECK_METHODS:
+        return
+    pending = result.get("pendingDialog") if isinstance(result, dict) else None
+    _PENDING.dialog = pending if isinstance(pending, dict) else None
+
+
+def reset_pending_dialog() -> None:
+    _PENDING.dialog = None
+
+
+def pending_dialog():
+    """The pendingDialog of this thread's last bridge call that looked, or None."""
+    return getattr(_PENDING, "dialog", None)
+
+
+def pending_dialog_note(pending: dict) -> str:
+    """One line naming the pop-up: its text and buttons, and where to read more."""
+    text = pending.get("text")
+    if not text:   # an older dylib sends no "text": build what SpliceKitDialog_oneLine does
+        message = str(pending.get("message") or pending.get("title") or "a dialog").strip()
+        info = " ".join(str(pending.get("informativeText") or "").split())
+        buttons = ", ".join(str(b) for b in pending.get("buttons") or []) or "(none)"
+        text = f'"{message}"' + (f" ({info})" if info else "") + f" — buttons: {buttons}"
+    count = pending.get("dialogCount")
+    more = f" ({count} pop-ups are open)" if isinstance(count, int) and count > 1 else ""
+    text = " ".join(str(text).split())   # one line, whatever the pop-up's line breaks
+    if pending.get("isFilePanel") and not pending.get("buttons"):
+        return (f"NOTE: Final Cut Pro is showing a pop-up{more}: {text}. It waits for an answer: "
+                "detect_dialog() for details; dismiss_dialog() cancels it.")
+    return (f"NOTE: Final Cut Pro is showing a pop-up{more}: {text}. It waits for an answer: "
+            "detect_dialog() for details, then click_dialog_button() to answer it.")
+
+
 bridge = BridgeConnection()  # singleton -- shared by all tool functions below
 atexit.register(bridge.reset)
 
@@ -234,6 +286,33 @@ def _fmt(r):
     return json.dumps(r, indent=2, default=str)
 
 
+def _error_text(error) -> str:
+    """A bridge error as text. One refused because a pop-up is open carries the pop-up
+    (`dialog`): its message is the sentence, and the pop-up's buttons follow, numbered
+    as click_dialog_button takes them."""
+    if isinstance(error, dict) and isinstance(error.get("dialog"), dict) and error.get("message"):
+        d = error["dialog"]
+        buttons = "; ".join(
+            f"{b.get('index')} \"{b.get('title')}\""
+            + (" (default)" if b.get("isDefault") else "") + (" (cancel)" if b.get("isCancel") else "")
+            for b in d.get("buttons") or [] if isinstance(b, dict))
+        lines = [str(error["message"])]
+        text = str(d.get("text") or "").strip()
+        if text:
+            lines.append("Pop-up text:\n  " + text.replace("\n", "\n  "))
+        if buttons:
+            lines.append("Buttons: " + buttons)
+        return "\n".join(lines)
+    if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"]:
+        # A JSON-RPC error: its message is the sentence. Anything besides the code
+        # follows as JSON, so no field is lost.
+        extra = {k: v for k, v in error.items() if k not in ("message", "code")}
+        if extra:
+            return f"{error['message']} {json.dumps(extra, default=str)}"
+        return error["message"]
+    return str(error)
+
+
 def _call_or_error(method: str, /, **params) -> str:
     """Call the bridge and return formatted JSON, or an error string.
 
@@ -246,7 +325,7 @@ def _call_or_error(method: str, /, **params) -> str:
     """
     r = bridge.call(method, **params)
     if _err(r):
-        return f"Error: {r.get('error', r)}"
+        return f"Error: {_error_text(r.get('error', r))}"
     if isinstance(r, dict) and r.get("dialogPending") and r.get("note"):
         # A sheet or modal dialog is open after the action: nothing has happened on the
         # timeline yet, so say that before the JSON (whose key order is not fixed).

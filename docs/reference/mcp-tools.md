@@ -922,18 +922,33 @@ For one clip, `get_clip_info()` returns a frame of its source media file and `ca
 frame as Final Cut Pro renders the edit, both inline.
 
 ### Dialog Automation
-**Note:** The "video properties of this clip are not recognized" dialog is now
-auto-dismissed at the start of every bridge request. No manual handling needed.
+While Final Cut Pro shows a modal window or sheet, a call that changes the project is refused
+with the pop-up's text and numbered buttons, and every other tool's answer names it in a
+`NOTE` (the first line of text, or a `"NOTE"` field first in a JSON answer). Read it and choose: nothing is answered for you, except the "video
+properties of this clip are not recognized" alert (dismissed at the start of every bridge
+request) and the transition "Clips were trimmed" alert during a SpliceKit transition call.
 ```
-detect_dialog()                      # scan for open dialogs, see buttons/fields/checkboxes
-click_dialog_button(button="OK")     # click by title (case-insensitive, partial match)
-click_dialog_button(index=0)         # click by index
-fill_dialog_field(value="My Project") # fill text field
+detect_dialog()                      # every pop-up: text, numbered buttons (default/cancel marked),
+                                     # fields, checkboxes, pop-up menus, text views, table rows
+detect_dialog(image=True)            # ...and a picture of each (also /tmp/splicekit_dialog_<i>.png)
+detect_dialog(view_tree=True)        # ...and the raw view hierarchy
+click_dialog_button(button="Continue")  # by title: exact first; an ambiguous partial is refused
+click_dialog_button(index=1)         # by the button index detect_dialog lists
+click_dialog_button(index=0, dialog_index=1)  # on the second pop-up (0 = the front one)
+fill_dialog_field(value="My Project") # fill text field (index=, dialog_index=)
 toggle_dialog_checkbox("Use custom settings", checked=True)
-select_dialog_popup(select="4K")     # choose from dropdown
-dismiss_dialog(action="default")     # click default button to close
-dismiss_dialog(action="cancel")      # cancel/escape
+select_dialog_popup(select="4K")     # choose from dropdown (popup_index=, dialog_index=)
+dismiss_dialog()                     # press its Cancel button; none = refused, buttons listed
+dismiss_dialog(action="default")     # press its default (Return) button
 ```
+`click_dialog_button` reports `dialogClosed` and, for a confirming button, `documentChanged`;
+the button is pressed just after the call finds it, so one that opens another window (New…,
+Next…) does not hold the call, and a press that cannot happen within 2 s is called off
+(`pressed: false`). The deepest sheet comes first (dialog 0). FCP's tool windows (Keyword
+Editor, Background Tasks, HUDs) are not pop-ups: `detect_dialog` lists them under
+`otherWindows` and no dialog tool touches them.
+Save/open file panels can be cancelled, not confirmed, and say so; macOS's own prompts
+(permissions, "quit unexpectedly") belong to other processes and are not visible to the bridge.
 
 Guide: [dialog-automation.md](../guides/dialog-automation.md).
 

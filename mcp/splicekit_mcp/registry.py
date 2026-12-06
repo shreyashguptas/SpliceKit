@@ -2,11 +2,13 @@
 
 import inspect
 import functools
+import json
 
 from .sdk import ToolAnnotations, ToolError
 from .config import _LOG
 from .app import mcp
 from .freshness import STALE_NOTICE, server_code_changed, with_stale_notice
+from .bridge import pending_dialog, pending_dialog_note, reset_pending_dialog
 
 
 # Tool annotation hint sets (MCP ToolAnnotations, snake_case as the v2 SDK spells them;
@@ -96,7 +98,8 @@ def _guard_tool_errors(fn):
     @functools.wraps(fn)
     def guarded(*args, **kwargs):
         try:
-            return with_stale_notice(fn(*args, **kwargs))
+            reset_pending_dialog()
+            return _with_pending_dialog_note(fn.__name__, with_stale_notice(fn(*args, **kwargs)))
         except ToolError as exc:
             if server_code_changed():
                 raise ToolError(f"{exc}\n\n{STALE_NOTICE}") from exc
@@ -105,6 +108,48 @@ def _guard_tool_errors(fn):
             _LOG.exception("tool %s crashed", fn.__name__)
             raise ToolError(with_stale_notice(f"{type(exc).__name__}: {exc}")) from exc
     return guarded
+
+
+# Tools whose own text already is the pop-up (detect_dialog) get no note about it.
+_NO_PENDING_DIALOG_NOTE = {"detect_dialog"}
+
+
+def _with_pending_dialog_note(tool_name: str, result):
+    """Name the open pop-up in a tool's text, when the bridge said one is up
+    (pendingDialog) and the text does not already say so (a timeline action's DIALOG
+    PENDING note, an error that names the dialog):
+    - a JSON object gets a "NOTE" field, first, so the text still parses as JSON
+      (callers json.loads tool text; a line in front of it broke them);
+    - an error ("Error: ...") keeps its first line and gets the note after it;
+    - any other text gets the note as its first line.
+    A JSON array or other JSON value is left as it is."""
+    pending = pending_dialog()
+    if not pending or tool_name in _NO_PENDING_DIALOG_NOTE:
+        return result
+    note = pending_dialog_note(pending)
+
+    def annotate(text: str) -> str:
+        if "DIALOG PENDING" in text or "is showing a pop-up" in text:
+            return text
+        stripped = text.strip()
+        if stripped[:1] in ("{", "["):
+            try:
+                value = json.loads(stripped)
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                return json.dumps({"NOTE": note, **value}, indent=2, default=str)
+            if value is not None:
+                return text
+        if stripped[:5].lower() == "error":
+            return f"{text}\n\n{note}"
+        return f"{note}\n\n{text}"
+
+    if isinstance(result, str):
+        return annotate(result)
+    if isinstance(result, list) and result and isinstance(result[0], str):
+        return [annotate(result[0]), *result[1:]]
+    return result
 
 
 def splicekit_tool(name: str, tool_class: str, title: str = None):

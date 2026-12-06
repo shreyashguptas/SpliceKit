@@ -42,54 +42,39 @@ def share_project(destination: str = "") -> str:
 
 @splicekit_tool("create_project", DESTRUCTIVE)
 def create_project() -> str:
-    """Open the New Project dialog in FCP.
+    """Open Final Cut Pro's New Project sheet (File > New > Project).
 
-    Opens a modal save/open panel. While it is open the bridge cannot serve
-    main-thread RPC; bridge_alive still responds. The panel cannot be confirmed
-    from the bridge — only dismiss_dialog(action=\"cancel\") closes it.
-
-    This tool cannot finish the job by itself. It opens Final Cut Pro's own panel and
-    stops there: a person has to type the name and click Save. Until they do, the panel
-    blocks every main-thread RPC on the bridge, so no other tool that reads or edits the
-    document will answer (bridge_alive still responds). If nobody is at the machine, call
-    dismiss_dialog(action="cancel") to close it again — that is the only way out from here.
-    Nothing is created when it is cancelled.
+    The sheet waits for an answer, and the answer says what it shows. Read it with
+    detect_dialog(): Project Name, Starting Timecode, the In Event pop-up menu, the Video
+    and Audio settings and the buttons (Cancel, OK, Use Custom Settings). Then
+    fill_dialog_field(value="My Edit") names it, select_dialog_popup picks the event, and
+    click_dialog_button("OK") creates it. dismiss_dialog() cancels it; nothing is created.
+    Edits are refused while it is open; reads still answer.
     """
     return _call_or_error("project.create")
 
 
 @splicekit_tool("create_event", DESTRUCTIVE)
 def create_event() -> str:
-    """Create a new event in the current library.
+    """Open Final Cut Pro's New Event sheet (File > New > Event).
 
-    Opens a modal save/open panel. While it is open the bridge cannot serve
-    main-thread RPC; bridge_alive still responds. The panel cannot be confirmed
-    from the bridge — only dismiss_dialog(action=\"cancel\") closes it.
-
-    This tool cannot finish the job by itself. It opens Final Cut Pro's own panel and
-    stops there: a person has to type the name and click Save. Until they do, the panel
-    blocks every main-thread RPC on the bridge, so no other tool that reads or edits the
-    document will answer (bridge_alive still responds). If nobody is at the machine, call
-    dismiss_dialog(action="cancel") to close it again — that is the only way out from here.
-    Nothing is created when it is cancelled.
+    The sheet waits for an answer, and the answer says what it shows. Read it with
+    detect_dialog(): Event Name, the Library pop-up menu, the "Create New Project"
+    checkbox and the buttons. fill_dialog_field(value="Interviews") names it and
+    click_dialog_button("OK") creates it. dismiss_dialog() cancels it; nothing is created.
+    Edits are refused while it is open; reads still answer.
     """
     return _call_or_error("project.createEvent")
 
 
 @splicekit_tool("create_library", DESTRUCTIVE)
 def create_library() -> str:
-    """Open the New Library dialog.
+    """Open Final Cut Pro's New Library panel (File > New > Library): a Save panel.
 
-    Opens a modal save/open panel. While it is open the bridge cannot serve
-    main-thread RPC; bridge_alive still responds. The panel cannot be confirmed
-    from the bridge — only dismiss_dialog(action=\"cancel\") closes it.
-
-    This tool cannot finish the job by itself. It opens Final Cut Pro's own panel and
-    stops there: a person has to type the name and click Save. Until they do, the panel
-    blocks every main-thread RPC on the bridge, so no other tool that reads or edits the
-    document will answer (bridge_alive still responds). If nobody is at the machine, call
-    dismiss_dialog(action="cancel") to close it again — that is the only way out from here.
-    Nothing is created when it is cancelled.
+    A Save panel draws its controls in another process, so the bridge can read it
+    (detect_dialog: its name and folder) and cancel it (dismiss_dialog()), but not save
+    it: a person at the Mac names the library and clicks Save. Edits are refused while it
+    is open; reads still answer. Nothing is created when it is cancelled.
     """
     return _call_or_error("project.createLibrary")
 
