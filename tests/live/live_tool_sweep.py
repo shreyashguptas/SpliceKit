@@ -224,6 +224,9 @@ CASES: dict[str, Case] = {
                              kind="read", timeout=120),
     "check_timeline": read(expect=r"check_timeline: ", timeout=120),
     "analyze_frame": Case(args={"handle": "$SPINE_CLIP"}, kind="read", expect=r"Luma \(Rec\.709"),
+    # Renders the range's sound and frames through Final Cut Pro; nothing changes.
+    "review_range": read(start_seconds="$T_A", end_seconds="$T_B", frames=2, timeout=240,
+                         expect=r"(?s)Review of .*Frames .*Sound "),
     "verify_action": read(description="live sweep"),
     "get_viewer_zoom": read(),
     "get_bridge_options": read(),

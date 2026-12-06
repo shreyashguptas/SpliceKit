@@ -454,6 +454,7 @@ def overrides(workdir: Path) -> dict[str, dict]:
             "style": "beat",
         },
         "playback_action": {"action": "goToStart"},
+        "review_range": {"start_seconds": 1.0, "end_seconds": 3.0, "frames": 1},
     }
 
 
@@ -463,7 +464,7 @@ NO_BRIDGE_OK = {
     "import_otio": "missing .otio path returns an error before the bridge is contacted",
     "export_otio": "missing bridge export path returns an error before OTIO write",
     "detect_beats": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
-    "measure_loudness": "measures a file on disk with the local loudness helper; it never talks to the bridge by design",
+    "measure_loudness": "given a file it measures that file with the local loudness helper and never talks to the bridge; only from_timeline=True renders through it",
     "analyze_song_structure": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
     "beat_sync_blade": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",
     "song_structure_blocks": "runs a local analysis binary on the file first (absent here, or the file is missing), so the bridge is not reached",

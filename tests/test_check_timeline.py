@@ -95,7 +95,11 @@ def words_response(words, status="ready", primary_only=False):
     }
 
 
-def word(index, text, start, end, source, path="/Volumes/Media/interview.mov"):
+# The file support.payloads.clip_info_response gives every clip.
+CLIP_MEDIA = "/Volumes/Media/interview_a.mov"
+
+
+def word(index, text, start, end, source, path=CLIP_MEDIA):
     return {"index": index, "text": text, "startTime": round(start, 3), "endTime": round(end, 3),
             "sourceMediaTime": source, "sourceMediaPath": path}
 
@@ -106,9 +110,10 @@ PLANTED_WORDS = [
     word(2, "there", 8.4, 8.7, 200.4),
     # C starts at 16.083 (after the gap); its first word was cut: placed from the clip's
     # first frame (16.083) while its neighbour says it starts at 15.9.
-    word(3, "really", GAP_END, 16.3, 310.0),
-    word(4, "matters", 16.5, 16.9, 310.6),
-    word(5, "now", 17.0, 17.3, 311.1),
+    # C's file is the one its clip info names (the missing /Volumes/Gone/c.mov).
+    word(3, "really", GAP_END, 16.3, 310.0, path="/Volumes/Gone/c.mov"),
+    word(4, "matters", 16.5, 16.9, 310.6, path="/Volumes/Gone/c.mov"),
+    word(5, "now", 17.0, 17.3, 311.1, path="/Volumes/Gone/c.mov"),
 ]
 
 
@@ -277,6 +282,19 @@ class CheckTimelineTests(FakeBridgeMixin, unittest.TestCase):
         r = self._findings(check_audio=False)
         self.assertEqual([(f["kind"], f["severity"]) for f in r["findings"]], [("clipped_word", "info")])
         self.assertIn("connected clip 'Lav'", r["findings"][0]["message"])
+
+    def test_a_connected_voice_overs_words_are_not_cut_by_a_picture_cut(self):
+        # Live (the AI-edit fixture): the voice-over is a connected clip of speech.wav and the
+        # cuts are between clips of colors.mov. Its words sit across those cuts untouched.
+        items = [spine_item(0, "A", "obj_1", 0.0, 5.0), spine_item(1, "B", "obj_2", 5.0, 10.0)]
+        vo = connected("VO", "obj_vo", 0.0, 10.0, -1, 0, video=False, audio=True)
+        words = [word(0, "across", 4.9, 5.2, 4.9, path="/Volumes/Media/speech.wav")]
+        self._install_bridge(self._responder(state(items, [vo]), words, missing=()))
+        self.assertEqual(self._findings(check_audio=False)["findings"], [])
+        # Without the media check the files are unknown, and it is reported as before.
+        self._install_bridge(self._responder(state(items, [vo]), words, missing=()))
+        r = self._findings(check_audio=False, check_media=False)
+        self.assertEqual([(f["kind"], f["severity"]) for f in r["findings"]], [("clipped_word", "info")])
 
     def test_word_starting_on_a_cut_with_nothing_lost_is_not_flagged(self):
         items = [spine_item(0, "A", "obj_1", 0.0, 5.0), spine_item(1, "B", "obj_2", 5.0, 10.0)]

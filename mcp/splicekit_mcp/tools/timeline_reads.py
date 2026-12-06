@@ -1,5 +1,8 @@
 """Tools: seek, timeline contents, markers, selection, range, batch export, range export, verify."""
 
+import os
+import shutil
+import tempfile
 import time
 
 from ..registry import DESTRUCTIVE, LOCAL_IDEMPOTENT, READ, splicekit_tool
@@ -425,6 +428,43 @@ def _wait_for_export(job_id, wait_seconds):
             return r
         time.sleep(min(delay, max(0.05, deadline - time.monotonic())))
         delay = min(delay * 1.5, 3.0)
+
+
+class RangeRenderError(Exception):
+    """A timeline range could not be rendered to a file."""
+
+
+def _project_duration():
+    """The open project's length in seconds, or None."""
+    st = bridge.call("timeline.getDetailedState", limit=1, include_connected=False, include_markers=False)
+    return None if _err(st) else _time_seconds(st, "duration")
+
+
+def _render_range_audio(start_seconds, end_seconds, wait_seconds=600):
+    """Render [start, end) of the timeline to a WAV in a new temporary folder (export_range's
+    pipeline). Returns (wav_path, folder, status); the caller removes the folder. Raises
+    RangeRenderError."""
+    folder = tempfile.mkdtemp(prefix="splicekit-range-")
+    try:
+        r = bridge.call("timeline.exportRange", start=float(start_seconds), end=float(end_seconds),
+                        kind="audio", path=os.path.join(folder, "range.wav"))
+        if _err(r) or not r.get("jobId"):
+            raise RangeRenderError(r.get("error", r) if isinstance(r, dict) else r)
+        status = _wait_for_export(r["jobId"], wait_seconds)
+        if _err(status):
+            raise RangeRenderError(status.get("error", status))
+        if status.get("state") != "done":
+            raise RangeRenderError(f"the export is {status.get('state')}: "
+                                   + "; ".join(status.get("errors", [])) if status.get("errors")
+                                   else f"the export is still {status.get('state')} after {wait_seconds:g}s "
+                                        f"(export_status(\"{r['jobId']}\"))")
+        files = [f["path"] for f in status.get("files", []) if f.get("exists")]
+        if not files:
+            raise RangeRenderError("Final Cut Pro wrote no file")
+        return files[0], folder, status
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
 
 
 @splicekit_tool("export_range", LOCAL_IDEMPOTENT, title="Export a Timeline Range")

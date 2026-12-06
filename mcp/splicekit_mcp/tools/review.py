@@ -1,10 +1,13 @@
-"""Tools: check the edit for mistakes from the timeline data, and read a rendered frame as scopes."""
+"""Tools: check the edit for mistakes from the timeline data, read a rendered frame as scopes,
+and review a range of the edit (what it shows, says and sounds like)."""
 
 import bisect
 import json
 import math
 import os
 import re
+import shutil
+import uuid
 
 from ..images import _png_decode
 from ..registry import READ, splicekit_tool
@@ -131,9 +134,14 @@ def _word_rate(neighbours):
     return 1.0
 
 
-def _check_words(words, cuts, connected_audio, primary_only, fps):
-    """Clipped words at primary-storyline cuts, from the transcript's placed words."""
+def _check_words(words, cuts, connected_audio, primary_only, fps, media_paths=None):
+    """Clipped words at primary-storyline cuts, from the transcript's placed words.
+
+    media_paths (handle -> source file, from the missing-media check) leaves out words
+    from other media: a word of a connected voice-over is not cut by a cut between two
+    clips of picture."""
     findings = []
+    media_paths = media_paths or {}
     usable = [w for w in words if isinstance(w, dict)
               and isinstance(w.get("startTime"), (int, float)) and isinstance(w.get("endTime"), (int, float))]
     usable.sort(key=lambda w: w["startTime"])
@@ -144,8 +152,12 @@ def _check_words(words, cuts, connected_audio, primary_only, fps):
         left, right = cut["left"], cut["right"]
         lo_index = bisect.bisect_left(starts, t - longest - 0.001)
         hi_index = bisect.bisect_right(starts, t + _CLAMP_EPSILON)
+        # The files the clips at this cut play (a gap plays none).
+        cut_media = {p for p in (media_paths.get(left.get("handle")), media_paths.get(right.get("handle"))) if p}
         for wi in range(lo_index, hi_index):
             w = usable[wi]
+            if media_paths and w.get("sourceMediaPath") and w["sourceMediaPath"] not in cut_media:
+                continue    # another clip's word (a connected voice-over, say)
             text = str(w.get("text", "")).strip() or "?"
             # (1) The cut falls inside the word. The transcript only places a word across a
             # cut when the clip after it plays on the same media (nothing was removed).
@@ -424,6 +436,57 @@ def check_timeline(start_seconds: float | None = None, end_seconds: float | None
                 f"on one selected clip",
                 fps, (left.get("handle"), right.get("handle")), (left.get("name"), right.get("name"))))
 
+    # --- missing media (one clip-info read per media clip, no frame) ---
+    media_line = "media: not checked"
+    media_paths = {}    # handle -> source media file, for the clipped-word check
+    if check_media:
+        candidates = []
+        for item, s, e in [(it, s, e) for (_i, it, s, e) in pieces] + connected_ranges:
+            if _is_transition(item) or _is_gap(item) or item.get("isConnectedStoryline"):
+                continue
+            cls = _cls(item)
+            if any(word in cls for word in ("Title", "Generator", "Caption")):
+                continue
+            if item.get("isCompound") or item.get("isReferenceClip") or item.get("isMulticamClip"):
+                continue
+            if not (item.get("hasVideo") or item.get("hasAudio")) or not item.get("handle"):
+                continue
+            if in_window(s, e):
+                candidates.append((item, s, e))
+        cap = 150
+        checked = 0
+        for item, s, e in candidates[:cap]:
+            info = bridge.call("timeline.getClipInfo", handle=item["handle"], includeFrame=False,
+                               includeTranscript=False, includeEffects=False, includeMarkers=False)
+            checked += 1
+            if _err(info):
+                continue
+            sm = info.get("sourceMedia")
+            if isinstance(sm, dict) and sm.get("path"):
+                media_paths[item["handle"]] = sm["path"]
+            if isinstance(sm, dict) and sm.get("exists") is False:
+                findings.append(_finding(
+                    "missing_media", "error", s, e,
+                    f"{_label(item)}: its source media file is not on disk ({sm.get('path') or sm.get('fileName') or '?'}); "
+                    f"FCP shows Missing File and plays nothing there",
+                    f"put the file back at that path or relink it in Final Cut Pro (File > Relink Files, "
+                    f"execute_menu_command([\"File\", \"Relink Files…\"])); get_clip_info(\"{item['handle']}\") shows "
+                    f"the path it expects",
+                    fps, (item.get("handle"),), (item.get("name"),)))
+            elif not isinstance(sm, dict) and info.get("kind") in ("video clip", "audio clip") \
+                    and info.get("sourceMediaError"):
+                findings.append(_finding(
+                    "missing_media", "warning", s, e,
+                    f"{_label(item)}: no source media file was found for this {info.get('kind')} "
+                    f"({info['sourceMediaError']}); it may be offline",
+                    f"get_clip_info(\"{item['handle']}\") shows what Final Cut Pro reports for it; relink it in "
+                    f"Final Cut Pro (File > Relink Files)",
+                    fps, (item.get("handle"),), (item.get("name"),)))
+        media_line = f"media: {checked} clip file(s) checked"
+        if len(candidates) > cap:
+            notes.append(f"source media checked for the first {cap} of {len(candidates)} media clips; "
+                         f"narrow start_seconds / end_seconds to check the rest")
+
     # --- clipped words (one transcript read) ---
     transcript_line = "transcript: not checked"
     if check_words:
@@ -453,55 +516,7 @@ def check_timeline(start_seconds: float | None = None, end_seconds: float | None
             primary_only = bool((tr.get("source") or {}).get("primaryStorylineOnly"))
             transcript_line = f"transcript ready ({len(words)} words read)"
             word_cuts = [c for c in cuts if in_window(c["t"], c["t"])]
-            findings.extend(_check_words(words, word_cuts, connected_audio, primary_only, fps))
-
-    # --- missing media (one clip-info read per media clip, no frame) ---
-    media_line = "media: not checked"
-    if check_media:
-        candidates = []
-        for item, s, e in [(it, s, e) for (_i, it, s, e) in pieces] + connected_ranges:
-            if _is_transition(item) or _is_gap(item) or item.get("isConnectedStoryline"):
-                continue
-            cls = _cls(item)
-            if any(word in cls for word in ("Title", "Generator", "Caption")):
-                continue
-            if item.get("isCompound") or item.get("isReferenceClip") or item.get("isMulticamClip"):
-                continue
-            if not (item.get("hasVideo") or item.get("hasAudio")) or not item.get("handle"):
-                continue
-            if in_window(s, e):
-                candidates.append((item, s, e))
-        cap = 150
-        checked = 0
-        for item, s, e in candidates[:cap]:
-            info = bridge.call("timeline.getClipInfo", handle=item["handle"], includeFrame=False,
-                               includeTranscript=False, includeEffects=False, includeMarkers=False)
-            checked += 1
-            if _err(info):
-                continue
-            sm = info.get("sourceMedia")
-            if isinstance(sm, dict) and sm.get("exists") is False:
-                findings.append(_finding(
-                    "missing_media", "error", s, e,
-                    f"{_label(item)}: its source media file is not on disk ({sm.get('path') or sm.get('fileName') or '?'}); "
-                    f"FCP shows Missing File and plays nothing there",
-                    f"put the file back at that path or relink it in Final Cut Pro (File > Relink Files, "
-                    f"execute_menu_command([\"File\", \"Relink Files…\"])); get_clip_info(\"{item['handle']}\") shows "
-                    f"the path it expects",
-                    fps, (item.get("handle"),), (item.get("name"),)))
-            elif not isinstance(sm, dict) and info.get("kind") in ("video clip", "audio clip") \
-                    and info.get("sourceMediaError"):
-                findings.append(_finding(
-                    "missing_media", "warning", s, e,
-                    f"{_label(item)}: no source media file was found for this {info.get('kind')} "
-                    f"({info['sourceMediaError']}); it may be offline",
-                    f"get_clip_info(\"{item['handle']}\") shows what Final Cut Pro reports for it; relink it in "
-                    f"Final Cut Pro (File > Relink Files)",
-                    fps, (item.get("handle"),), (item.get("name"),)))
-        media_line = f"media: {checked} clip file(s) checked"
-        if len(candidates) > cap:
-            notes.append(f"source media checked for the first {cap} of {len(candidates)} media clips; "
-                         f"narrow start_seconds / end_seconds to check the rest")
+            findings.extend(_check_words(words, word_cuts, connected_audio, primary_only, fps, media_paths))
 
     findings.sort(key=lambda f: (f["seconds"], _SEVERITY_ORDER.get(f["severity"], 3),
                                  _KIND_ORDER.index(f["kind"]) if f["kind"] in _KIND_ORDER else 99))
@@ -730,8 +745,6 @@ def _render_frame(meta, stats, reading):
     lines.append(line)
     for note in meta.get("notes", []):
         lines.append(f"NOTE: {note}")
-    if meta.get("path"):
-        lines.append(f"PNG: {meta['path']}")
     return "\n".join(lines)
 
 
@@ -793,7 +806,8 @@ def analyze_frame(handle: str = "", time_seconds: float | None = None, format: s
         fps = None
 
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(handle))
-    path = f"/tmp/splicekit_analyze_frame_{safe}_{os.getpid()}.png"
+    # Final Cut Pro writes the frame here; it is read and removed straight away.
+    path = f"/tmp/splicekit_analyze_frame_{safe}_{os.getpid()}_{uuid.uuid4().hex[:8]}.png"
     params = {"handle": handle, "source": "render", "frameMaxWidth": 64, "path": path, "renderTimeout": 5.0}
     if t is not None:
         params["frameTime"] = t
@@ -808,6 +822,12 @@ def analyze_frame(handle: str = "", time_seconds: float | None = None, format: s
             data = fh.read()
     except OSError as exc:
         return f"Error: the rendered frame could not be read from {png_path}: {exc}"
+    finally:
+        for leftover in {png_path, path}:
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
     try:
         width, height, rgb = _png_decode(data)
         stats = _frame_stats(width, height, rgb)
@@ -829,6 +849,139 @@ def analyze_frame(handle: str = "", time_seconds: float | None = None, format: s
     reading = _frame_reading(stats)
     if fmt == "json":
         return json.dumps({"handle": r.get("handle", handle), "name": r.get("name"), "timelineSeconds": tt,
-                           "timecode": tc or None, "source": r.get("source"), "path": png_path,
+                           "timecode": tc or None, "source": r.get("source"),
                            "reading": reading, "notes": notes, **stats}, indent=1)
-    return _render_frame({"title": title, "notes": notes, "path": png_path}, stats, reading)
+    return _render_frame({"title": title, "notes": notes}, stats, reading)
+
+
+# ============================================================
+# review_range: watch and listen to a range of the edit
+# ============================================================
+
+def _range_clips(state, start, end):
+    """Clips of getDetailedState overlapping [start, end): (lane, name, handle, s, e)."""
+    out = []
+    for item, s, e in _spine_ranges(state.get("items") or []):
+        if _is_transition(item) or s is None or e is None or e <= start or s >= end:
+            continue
+        out.append((0, "gap" if _is_gap(item) else item.get("name") or "?", item.get("handle"), s, e))
+    for c in state.get("connectedItems") or []:
+        s, e = _item_range(c)
+        if s is None or e is None or e <= start or s >= end or c.get("isTransition"):
+            continue
+        out.append((c.get("effectiveLane", c.get("lane", "?")), c.get("name") or "?", c.get("handle"), s, e))
+    out.sort(key=lambda r: (r[3], -r[0] if isinstance(r[0], int) else 0))
+    return out
+
+
+@splicekit_tool("review_range", READ)
+def review_range(start_seconds: float, end_seconds: float, frames: int = 3,
+                 target_lufs: float = -14.0, check: bool = True) -> str:
+    """Watch and listen to a range of the open timeline as a viewer would get it, in one call:
+    the clips in it, the words said there (the SpliceKit transcript), what frames look like
+    (analyze_frame's reading of frames Final Cut Pro renders, evenly spaced), how it sounds
+    (the range rendered to a WAV by Final Cut Pro, then measured: loudness, true peak, level
+    jumps; measure_loudness) and what check_timeline finds there. Use it after an edit to
+    see whether the result is right before moving on.
+
+    Nothing on the timeline changes: the playhead is put back and the rendered WAV removed.
+
+    Args:
+        start_seconds: Range start on the timeline, in seconds.
+        end_seconds: Range end on the timeline, in seconds.
+        frames: How many frames to read (0-12, default 3), spread evenly through the range.
+        target_lufs: Loudness target for the mix (-14 YouTube, -16 podcast, -23 broadcast).
+        check: Also run check_timeline on the range (flash frames, gaps, clipped words...).
+    """
+    from .loudness import LoudnessError, _loudness_report, _measure_file
+    from .timeline_reads import RangeRenderError, _render_range_audio
+
+    start, end = float(start_seconds), float(end_seconds)
+    if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end <= start:
+        return "Error: give a range with 0 <= start_seconds < end_seconds"
+    frames = max(0, min(12, int(frames)))
+    state = bridge.call("timeline.getDetailedState", limit=100000, include_connected=True,
+                        include_markers=False, connected_limit=5000)
+    if _err(state):
+        return f"Error: {state.get('error', state)}"
+    fps = state.get("frameRate") if isinstance(state.get("frameRate"), (int, float)) else None
+    duration = _time_seconds(state, "duration")
+    if duration is not None and start >= duration:
+        return f"Error: the range starts at {start:.3f}s, after the project ends ({duration:.3f}s)"
+    if duration is not None:
+        end = min(end, duration)
+
+    lines = [f"Review of '{state.get('sequenceName', '?')}' {start:.3f}s - {end:.3f}s "
+             f"({end - start:.3f}s" + (f", {_timecode(start, fps)} - {_timecode(end, fps)}" if fps else "") + ")"]
+
+    lines.append("Clips (lane 0 = primary storyline):")
+    clips = _range_clips(state, start, end)
+    for lane, name, handle, s, e in clips[:40]:
+        lines.append(f"  lane {lane}: '{name}' {s:.3f}s - {e:.3f}s" + (f" ({handle})" if handle else ""))
+    if len(clips) > 40:
+        lines.append(f"  ... and {len(clips) - 40} more")
+    if not clips:
+        lines.append("  (none)")
+
+    tr = bridge.call("transcript.getState", {"wordsOnly": True, "includeSkipped": False,
+                                             "fields": ["text", "startTime", "endTime"],
+                                             "startSeconds": start, "endSeconds": end})
+    if _err(tr):
+        lines.append(f"Words: not read ({tr.get('error', tr)})")
+    elif tr.get("status") != "ready":
+        lines.append(f"Words: no ready transcript (status {tr.get('status', 'none')}); "
+                     f"open_transcript(wait=True) makes one")
+    else:
+        words = [w for w in tr.get("words") or [] if isinstance(w.get("startTime"), (int, float))
+                 and start <= w["startTime"] < end]
+        said = " ".join(str(w.get("text", "")).strip() for w in words[:400])
+        more = f" ... (+{len(words) - 400} words)" if len(words) > 400 else ""
+        lines.append(f"Words ({len(words)}): " + (said + more if words else "(nothing said)"))
+
+    if frames:
+        lines.append("Frames (Final Cut Pro's render):")
+        step = (end - start) / (frames + 1)
+        for k in range(1, frames + 1):
+            t = start + step * k
+            raw = analyze_frame(time_seconds=t, format="json")
+            try:
+                fr = json.loads(raw)
+            except ValueError:
+                lines.append(f"  {t:.3f}s: {raw}")
+                continue
+            rgb = fr.get("averageRGB") or {}
+            luma = fr.get("luma") or {}
+            reading = fr.get("reading", "")
+            reading = "; ".join(reading) if isinstance(reading, list) else str(reading)
+            lines.append(f"  {t:.3f}s '{fr.get('name') or '?'}': {reading} "
+                         f"(luma {luma.get('mean', 0):.2f}, average RGB "
+                         f"{round(255 * rgb.get('r', 0))}/{round(255 * rgb.get('g', 0))}/{round(255 * rgb.get('b', 0))})")
+
+    try:
+        wav, folder, _status = _render_range_audio(start, end)
+    except RangeRenderError as exc:
+        lines.append(f"Sound: not rendered: {exc}")
+    else:
+        try:
+            report = _loudness_report(_measure_file(wav, target_lufs=target_lufs), "summary")
+            lines.append(f"Sound (the range rendered by Final Cut Pro; times count from {start:.3f}s):")
+            lines.extend("  " + ln for ln in report.splitlines()[1:])
+        except LoudnessError as exc:
+            lines.append(f"Sound: not measured: {exc}")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    if check:
+        found = check_timeline(start_seconds=start, end_seconds=end, format="json")
+        try:
+            r = json.loads(found)
+        except ValueError:
+            lines.append(f"Check: {found}")
+        else:
+            fs = r.get("findings", [])
+            lines.append(f"Check ({len(fs)} finding(s)):" if fs else "Check: no problems found")
+            for f in fs[:20]:
+                lines.append(f"  [{f['severity']}] {f['seconds']:.3f}s {f['kind']}: {f['message']}")
+            if len(fs) > 20:
+                lines.append(f"  ... check_timeline(start_seconds={start}, end_seconds={end}) lists all {len(fs)}")
+    return "\n".join(lines)

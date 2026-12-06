@@ -236,7 +236,21 @@ transition). Each finding has a severity (error / warning / info), timeline seco
 (non-drop-frame from the timeline's start), the clips' handles and names, and a fix naming the tool
 (`trim_clip`, `select_clips` + `timeline_destructive_action("delete")`, `get_audio_levels`...).
 The transcript cuts a word whose end an edit removed at the edit point, so a lost word ending cannot
-be seen from it: listen, or read the outgoing clip's end with `get_audio_levels`.
+be seen from it: listen, or read the outgoing clip's end with `get_audio_levels`. A word only counts
+at a cut when it comes from the media of a clip at that cut (known from the media check), so a
+connected voice-over's words are not reported at cuts between clips of picture.
+
+### Review a range: what it shows, says and sounds like
+```
+review_range(40, 55)                     # clips, words said, 3 rendered frames, loudness, check_timeline
+review_range(40, 55, frames=6, target_lufs=-16, check=False)
+```
+One call after an edit, to see whether it came out right: the clips in the range (every lane), the
+words said there (the SpliceKit transcript, when ready), `frames` frames Final Cut Pro renders,
+evenly spaced, each as `analyze_frame`'s reading (exposure, cast, flat black...), the range's sound
+rendered by FCP (`export_range`'s pipeline) and measured as `measure_loudness` does, and what
+`check_timeline` finds in the range. Nothing on the timeline changes; the rendered WAV is removed.
+Read-only.
 
 ### Read a frame as scopes
 ```
@@ -303,6 +317,8 @@ measure_loudness(path="/tmp/mix.wav", start_seconds=30, end_seconds=90)   # one 
 measure_loudness(path="", voice_path="/tmp/dialogue.wav", music_path="/tmp/music.wav")
                                                               # voice-minus-music gap of two role stems
 measure_loudness(path="/tmp/mix.wav", voice_path=..., music_path=..., min_voice_gap_lu=12, detail="full")
+measure_loudness(from_timeline=True)                          # the open project's whole mix, rendered by FCP
+measure_loudness(from_timeline=True, start_seconds=30, end_seconds=90)    # a range of the timeline
 ```
 EBU R128 loudness of an audio or media file on disk, per ITU-R BS.1770-4: integrated loudness
 (K-weighted, gated at -70 LUFS and 10 LU below), loudness range (LRA, EBU Tech 3342), short-term
@@ -317,8 +333,12 @@ the voice speaks (its momentary loudness within 15 LU of its integrated loudness
 measured over the speech in the 3 s around that moment, with the minimum, the median and the
 ranges where the music comes within `min_voice_gap_lu` (default 10) of the voice.
 
-It reads files only and never talks to Final Cut Pro: export the timeline (or a range of it, by
-roles for stems) and measure the file. The measurement runs in SpliceKit's `loudness` helper
+Given a file it reads that file only and never talks to Final Cut Pro. With `from_timeline=True`
+it measures the open timeline instead: `start_seconds` / `end_seconds` are timeline seconds
+(default the whole project), rendered with `export_range`'s pipeline to a temporary WAV that is
+removed afterwards; times in the answer count from `start_seconds`. Live, the fixture project's
+-33 dBFS tone bed read -33.0 LUFS through FCP's render. For stems, export by roles and measure the
+files. The measurement runs in SpliceKit's `loudness` helper
 (`helpers/loudness.swift`, built by `make tools` into `build/loudness`; `make deploy` copies it to
 `~/Applications/SpliceKit/tools`). The server looks in `$SPLICEKIT_TOOLS_DIR` first, then
 `build/`, `~/Applications/SpliceKit/tools` and `~/Library/Application Support/SpliceKit/tools`.

@@ -310,7 +310,8 @@ class MeasureLoudnessToolTests(FakeBridgeMixin, LoudnessFixture):
         self.assertIn("measure_loudness", self.module.READ_ONLY_TOOLS)
         self.assertIn("measure_loudness", self.module.mcp.instructions)
         doc = tool["func"].__doc__
-        for phrase in ("ITU-R BS.1770-4", "true peak", "voice-minus-music", "-14 LUFS", "does not talk to Final Cut Pro"):
+        for phrase in ("ITU-R BS.1770-4", "true peak", "voice-minus-music", "-14 LUFS", "Final Cut Pro is not involved",
+                       "from_timeline=True"):
             self.assertIn(phrase, doc)
 
     def test_rejects_bad_arguments_without_running_the_helper(self):

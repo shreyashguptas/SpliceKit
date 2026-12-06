@@ -9,6 +9,7 @@ for other tools (e.g. a timeline-range export that measures the file it rendered
 import json
 import math
 import os
+import shutil
 import subprocess
 
 from ..config import REPO_ROOT, _LOG
@@ -251,9 +252,10 @@ def _loudness_report(data, detail="summary"):
 # ============================================================
 
 @splicekit_tool("measure_loudness", READ)
-def measure_loudness(path: str, start_seconds: float | None = None, end_seconds: float | None = None,
+def measure_loudness(path: str = "", start_seconds: float | None = None, end_seconds: float | None = None,
                      target_lufs: float = -14.0, voice_path: str = "", music_path: str = "",
-                     min_voice_gap_lu: float = 10.0, detail: str = "summary") -> str:
+                     min_voice_gap_lu: float = 10.0, detail: str = "summary",
+                     from_timeline: bool = False) -> str:
     """EBU R128 loudness of an audio or media file on disk (an exported mix, a role stem, a
     WAV), per ITU-R BS.1770-4: integrated loudness (LUFS, gated at -70 LUFS and 10 LU below),
     loudness range (LRA, EBU Tech 3342), short-term (3 s) and momentary (400 ms) maxima,
@@ -273,8 +275,11 @@ def measure_loudness(path: str, start_seconds: float | None = None, end_seconds:
     within `min_voice_gap_lu` of the voice ("music too close").
     `path` may then be "" to measure only the stems.
 
-    It measures the file as it is on disk; it does not talk to Final Cut Pro. To measure the
-    timeline, export it (all of it or a range; by roles for stems) and measure that file.
+    With from_timeline=True it measures the open timeline instead: start_seconds /
+    end_seconds are timeline seconds (default: the whole project), rendered with
+    export_range's pipeline (every effect, volume change and the mix) to a temporary WAV
+    that is removed afterwards. Times in the answer then count from start_seconds. Without
+    it, the file is measured as it is on disk and Final Cut Pro is not involved.
     A mono file is one channel (as BS.1770 and ffmpeg's ebur128 read it), so it reads 3 LU
     below the same signal on both channels of a stereo file.
 
@@ -286,6 +291,8 @@ def measure_loudness(path: str, start_seconds: float | None = None, end_seconds:
         voice_path / music_path: the two stems for the voice/music gap (both or neither).
         min_voice_gap_lu: a gap under this many LU is flagged (default 10).
         detail: "summary" (default) or "full" (adds the curves and every flagged range as JSON).
+        from_timeline: measure the open timeline's mix over start_seconds..end_seconds
+              (path, voice_path and music_path must be empty).
     """
     if detail not in ("summary", "full"):
         return "Error: detail must be \"summary\" or \"full\""
@@ -300,6 +307,10 @@ def measure_loudness(path: str, start_seconds: float | None = None, end_seconds:
         return "Error: target_lufs must be a number between -70 and 0 (e.g. -14 for YouTube, -23 for EBU R128)"
     if not _finite(min_voice_gap_lu) or not 0.0 <= min_voice_gap_lu <= 60.0:
         return "Error: min_voice_gap_lu must be a number between 0 and 60"
+    if from_timeline:
+        if (path or "").strip() or (voice_path or "").strip() or (music_path or "").strip():
+            return "Error: from_timeline measures the timeline; leave path, voice_path and music_path empty"
+        return _measure_timeline(start_seconds, end_seconds, target_lufs, detail)
     path = os.path.expanduser(path.strip()) if isinstance(path, str) else ""
     voice_path = os.path.expanduser(voice_path.strip()) if isinstance(voice_path, str) else ""
     music_path = os.path.expanduser(music_path.strip()) if isinstance(music_path, str) else ""
@@ -321,3 +332,27 @@ def measure_loudness(path: str, start_seconds: float | None = None, end_seconds:
     except Exception as exc:  # a rendering bug must never discard a finished measurement
         _LOG.exception("measure_loudness: text rendering failed")
         return f"(summary not rendered: {type(exc).__name__}: {exc}; raw answer follows)\n{json.dumps(data)}"
+
+
+def _measure_timeline(start_seconds, end_seconds, target_lufs, detail):
+    """measure_loudness(from_timeline=True): render the range, measure it, remove it."""
+    from .timeline_reads import RangeRenderError, _project_duration, _render_range_audio
+    start = float(start_seconds) if start_seconds is not None else 0.0
+    end = float(end_seconds) if end_seconds is not None else _project_duration()
+    if end is None:
+        return "Error: the project's length could not be read; pass end_seconds"
+    if end <= start:
+        return "Error: end_seconds must be greater than start_seconds"
+    try:
+        wav, folder, _status = _render_range_audio(start, end)
+    except RangeRenderError as exc:
+        return f"Error: the timeline range could not be rendered: {exc}"
+    try:
+        data = _measure_file(wav, target_lufs=target_lufs)
+        text = _loudness_report(data, detail)
+    except LoudnessError as exc:
+        return f"Error: {exc}"
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    return (f"Timeline {start:.3f}s - {end:.3f}s, rendered by Final Cut Pro "
+            f"(times below count from {start:.3f}s)\n" + text)

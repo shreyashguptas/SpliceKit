@@ -7,6 +7,7 @@ job, or every job when none is named. The bridge side is checked live (the files
 match the range to the frame); here, what the tools send and how they report it, and that
 the share module keeps the rules the live checks found.
 """
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_mcp_tool_annotations import load_server_module  # noqa: E402
 from support.fake_bridge import FakeBridgeMixin  # noqa: E402
+from support.server_loader import set_package_global  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 SHARE = REPO / "Sources" / "Bridge" / "SpliceKitServerShare.m"
@@ -117,6 +119,98 @@ class ExportRangeToolTests(FakeBridgeMixin, unittest.TestCase):
                                            "exported": 1, "total": 1, "clips": []})
         out = self.module.batch_export(folder="/x")
         self.assertIn('Job: export-9 -- export_status("export-9")', out)
+
+
+def _measured(path, **kwargs):
+    """A stand-in for loudness._measure_file: what the helper answers for a quiet mix."""
+    _measured.paths.append(path)
+    return {"mix": {"file": os.path.basename(path), "start": 0.0, "end": 2.0, "sampleRate": 48000,
+                    "channels": 2, "integratedLUFS": -33.0, "truePeakDBTP": -33.0, "samplePeakDBFS": -33.0,
+                    "truePeakAt": 0.0, "lra": None, "shortTermMax": None, "momentaryMax": -33.0,
+                    "momentaryMaxAt": 0.3, "curve": [], "flags": {}},
+            "settings": {"targetLUFS": kwargs.get("target_lufs", -14.0)}}
+
+
+class RenderedRangeTests(FakeBridgeMixin, unittest.TestCase):
+    """review_range and measure_loudness(from_timeline=True) render the range with
+    export_range's pipeline, measure the WAV and remove it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_server_module()
+        cls.lmod = cls.module._package_modules["splicekit_mcp.tools.loudness"]
+
+    def setUp(self):
+        _measured.paths = []
+        self._orig = self.lmod._measure_file
+        set_package_global(self.module, "_measure_file", _measured)
+        self._orig_report = self.lmod._loudness_report
+        set_package_global(self.module, "_loudness_report",
+                           lambda data, detail: f"Loudness\nMix: {data['mix']['file']}\n  Integrated: -33.0 LUFS")
+
+    def tearDown(self):
+        set_package_global(self.module, "_measure_file", self._orig)
+        set_package_global(self.module, "_loudness_report", self._orig_report)
+
+    def _responder(self, written):
+        def respond(method, params):
+            if method == "timeline.exportRange":
+                Path(params["path"]).write_bytes(b"RIFF")     # FCP writes the file
+                written.append(params["path"])
+                return {"status": "queued", "jobId": "export-7", "files": [params["path"]]}
+            if method == "timeline.exportStatus":
+                return {"jobId": "export-7", "state": "done", "percentDone": 100,
+                        "files": [{"path": written[-1], "exists": True, "bytes": 4}]}
+            if method == "timeline.getDetailedState":
+                return {"sequenceName": "P", "frameRate": 30, "duration": {"seconds": 20.0},
+                        "items": [{"class": "FFAnchoredCollection", "name": "A", "handle": "obj_1",
+                                   "startTime": {"seconds": 0.0}, "endTime": {"seconds": 20.0},
+                                   "hasVideo": True, "hasAudio": True}],
+                        "connectedItems": []}
+            if method == "transcript.getState":
+                return {"status": "ready", "words": [
+                    {"text": "hello", "startTime": 1.2, "endTime": 1.5},
+                    {"text": "outside", "startTime": 9.0, "endTime": 9.4}]}
+            if method == "timeline.getClipInfo":
+                return {"sourceMedia": {"exists": True, "path": "/m/a.mov"}}
+            return {"error": f"unexpected {method}"}
+        return respond
+
+    def test_measure_loudness_from_timeline_renders_measures_and_removes(self):
+        written = []
+        calls = self._install_bridge(self._responder(written))
+        out = self.module.measure_loudness(from_timeline=True, start_seconds=0, end_seconds=2, target_lufs=-33)
+        self.assertEqual(calls[0][0], "timeline.exportRange")
+        self.assertEqual((calls[0][1]["start"], calls[0][1]["end"], calls[0][1]["kind"]), (0.0, 2.0, "audio"))
+        self.assertEqual(_measured.paths, written)
+        self.assertFalse(os.path.exists(os.path.dirname(written[0])))    # the temporary folder is gone
+        self.assertIn("Timeline 0.000s - 2.000s, rendered by Final Cut Pro", out)
+        self.assertIn("-33.0 LUFS", out)
+
+    def test_measure_loudness_from_timeline_defaults_to_the_whole_project(self):
+        written = []
+        calls = self._install_bridge(self._responder(written))
+        self.module.measure_loudness(from_timeline=True)
+        export = next(p for m, p in calls if m == "timeline.exportRange")
+        self.assertEqual((export["start"], export["end"]), (0.0, 20.0))
+        self.assertIn("leave path", self.module.measure_loudness(path="/x.wav", from_timeline=True))
+
+    def test_review_range_puts_the_pieces_together(self):
+        written = []
+        calls = self._install_bridge(self._responder(written))
+        out = self.module.review_range(1.0, 3.0, frames=0)
+        self.assertIn("Review of 'P' 1.000s - 3.000s", out)
+        self.assertIn("lane 0: 'A' 0.000s - 20.000s (obj_1)", out)
+        self.assertIn("Words (1): hello", out)           # only the words inside the range
+        self.assertIn("Sound (the range rendered by Final Cut Pro; times count from 1.000s):", out)
+        self.assertIn("Check: no problems found", out)
+        self.assertFalse(os.path.exists(os.path.dirname(written[0])))
+        self.assertNotIn("timeline.captureClipFrame", [m for m, _ in calls])
+
+    def test_review_range_refuses_an_empty_range(self):
+        calls = self._install_bridge(lambda m, p: {})
+        self.assertIn("Error", self.module.review_range(5, 5))
+        self.assertEqual(calls, [])
 
 
 class ShareModuleRules(unittest.TestCase):
