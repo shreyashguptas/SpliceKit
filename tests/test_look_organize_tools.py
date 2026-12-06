@@ -78,6 +78,23 @@ class LookToolsTests(FakeBridgeMixin, unittest.TestCase):
         self.assertTrue(self.module.apply_lut("obj_4", "").startswith("Error: lut_path is required"))
         self.assertEqual(len(calls), 1)
 
+    def test_apply_lut_checks_menus_before_adding_the_effect(self):
+        # A wrong colour-space name used to be found only after the effect was added (the
+        # menus exist only on an effect): now a clip without the effect is checked against
+        # a detached Custom LUT effect, and the refusal comes before anything changes.
+        src = (Path(__file__).resolve().parents[1] / "Sources" / "Bridge" /
+               "SpliceKitServerLook.m").read_text()
+        handler = src[src.index("NSDictionary *SpliceKit_handleColorApplyLUT("):]
+        check = handler[:handler.index("return SKL_runOnClip(")]
+        self.assertIn("SKL_detachedEffect(kSKLCustomLUTID)", check)
+        self.assertIn("has no option", check)
+        # Nothing is copied into the Custom LUTs folder until the menus have been checked.
+        self.assertLess(check.index("SKL_installLUTFile(path, directory, YES, NULL"),
+                        check.index("has no option"))
+        self.assertLess(check.index("has no option"),
+                        check.index("SKL_installLUTFile(path, directory, NO, &copied"))
+        self.assertIn('"newEffectWithID:"', src)
+
     def test_spatial_conform_mode(self):
         calls = self._install_bridge({"status": "ok", "before": "fit", "after": "fill"})
         self.module.set_spatial_conform("obj_2", "Fill")

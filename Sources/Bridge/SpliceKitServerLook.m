@@ -169,6 +169,16 @@ static id SKL_ensureEffect(id stack, NSString *effectID, BOOL *added, NSString *
     return effect;
 }
 
+// A new effect that belongs to no clip (+[FFEffect newEffectWithID:]), for reading its
+// parameters' menus without changing anything. nil when Final Cut Pro cannot make one.
+static id SKL_detachedEffect(NSString *effectID) {
+    Class cls = NSClassFromString(@"FFEffect");
+    SEL sel = NSSelectorFromString(@"newEffectWithID:");
+    if (![cls respondsToSelector:sel]) return nil;
+    // A "new" method returns an owned reference: take it over rather than retain it again.
+    return (__bridge_transfer id)((void *(*)(id, SEL, id))objc_msgSend)(cls, sel, effectID);
+}
+
 static void SKL_actionBegin(id stack, NSString *name) {
     ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(
         stack, NSSelectorFromString(@"actionBegin:animationHint:deferUpdates:"), name, nil, YES);
@@ -917,19 +927,21 @@ NSDictionary *SpliceKit_handleColorApplyLUT(NSDictionary *params) {
     __block NSDictionary *before = nil;
     SKLBody check = ^NSDictionary *(__unused id clip, id stack) {
         NSString *error = nil;
-        installed = SKL_installLUTFile(path, directory, dryRun, &copied, &error);
+        // The file and the menus are checked before anything changes, the copy into the
+        // Custom LUTs folder included. A clip without the effect yet has its menus checked
+        // against a new Custom LUT effect that is never added to a clip.
+        installed = SKL_installLUTFile(path, directory, YES, NULL, &error);
         if (!installed) return @{@"error": error};
         id effect = SKL_findEffect(stack, kSKLCustomLUTID);
-        if (effect) {
-            before = SKL_describeLUT(effect);
-            for (NSArray *pair in @[@[@"inputSpace", @(kSKLLUTInput)], @[@"outputSpace", @(kSKLLUTOutput)]]) {
-                id want = [pair[0] isEqualToString:@"inputSpace"] ? inputSpace : outputSpace;
-                if (!want) continue;
-                id channel = SKL_channel(effect, [pair[1] unsignedIntValue]);
-                if (SKL_menuIndex(channel, want) < 0) {
-                    return @{@"error": [NSString stringWithFormat:@"%@ has no option '%@'. Options: %@", pair[0], want,
-                                        [SKL_menuOptions(channel) componentsJoinedByString:@", "]]};
-                }
+        if (effect) before = SKL_describeLUT(effect);
+        id menus = effect ?: SKL_detachedEffect(kSKLCustomLUTID);
+        for (NSArray *pair in @[@[@"inputSpace", @(kSKLLUTInput)], @[@"outputSpace", @(kSKLLUTOutput)]]) {
+            id want = [pair[0] isEqualToString:@"inputSpace"] ? inputSpace : outputSpace;
+            if (!want) continue;
+            id channel = SKL_channel(menus, [pair[1] unsignedIntValue]);
+            if (channel && SKL_menuIndex(channel, want) < 0) {
+                return @{@"error": [NSString stringWithFormat:@"%@ has no option '%@'. Options: %@", pair[0], want,
+                                    [SKL_menuOptions(channel) componentsJoinedByString:@", "]]};
             }
         }
         NSMutableDictionary *out = [@{@"status": @"dry_run", @"handle": params[@"handle"],
@@ -937,7 +949,9 @@ NSDictionary *SpliceKit_handleColorApplyLUT(NSDictionary *params) {
                                       @"lutFile": installed.path,
                                       @"wouldCopyToCustomLUTs": @(![[NSFileManager defaultManager] fileExistsAtPath:installed.path])} mutableCopy];
         if (before) out[@"before"] = before;
-        return out;
+        if (dryRun) return out;
+        installed = SKL_installLUTFile(path, directory, NO, &copied, &error);
+        return installed ? out : @{@"error": error};
     };
 
     return SKL_runOnClip(params, @"Custom LUT", dryRun, check, ^NSDictionary *(__unused id clip, id stack) {

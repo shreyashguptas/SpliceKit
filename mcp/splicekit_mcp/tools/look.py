@@ -124,7 +124,8 @@ def apply_lut(handle: str, lut_path: str, input_space: str = "", output_space: s
         handle: a timeline clip's handle from get_timeline_clips().
         lut_path: the LUT file (.cube, .mga, .m3d, .3dl, .look, .icc).
         input_space: the effect's Convert input menu, by option text (e.g. "Rec. 709",
-            "Rec. 2020 PQ"); empty leaves it. The answer lists the options (inputOptions).
+            "Rec. 2020 PQ"); empty leaves it. A name the menu lacks is refused, with the
+            options, before anything changes; the answer lists them too (inputOptions).
         output_space: the Convert output menu, the same way.
         dry_run: check the file and menus, and report the clip's current LUT; change nothing.
     """

@@ -691,7 +691,8 @@ get_project_format()
 - `apply_lut(handle, lut_path, input_space="", output_space="", dry_run=False)` — the Custom
   LUT effect with that file. FCP reads LUTs from ~/Library/Application Support/ProApps/Custom
   LUTs, so a file elsewhere is copied there first (the copy stays after an undo).
-  `input_space` / `output_space` pick the Convert menus by option text; the answer lists them.
+  `input_space` / `output_space` pick the Convert menus by option text; a name the menu lacks
+  is refused with the options before anything changes (no effect added, no file copied).
 - `set_spatial_conform(handle, mode="fit" | "fill" | "none", dry_run=False)` — Video inspector
   > Spatial Conform > Type.
 - `get_project_format()` — the open project's width, height, orientation, frame rate, color
