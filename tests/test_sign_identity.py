@@ -5,6 +5,11 @@ When Xcode replaces an Apple Development certificate, `security find-identity -v
 keeps listing the old one, marked CSSMERR_TP_CERT_REVOKED, often first. An app
 signed with it is treated as malware: macOS refuses to launch it and moves it to
 the Trash. These cases run the picker on find-identity output.
+
+find-identity does not always know yet: it listed two certificates Apple had revoked as
+valid, with no CSSMERR_ mark, and a deploy signed with one got the patched app moved to the
+Trash. So the script also asks Apple (OCSP) about each candidate in turn and skips one
+reported revoked; SPLICEKIT_SIGN_IDENTITY overrides the choice ("-" = ad hoc).
 """
 
 import subprocess
@@ -62,6 +67,52 @@ class PickSignIdentityTests(unittest.TestCase):
 
     def test_no_identities(self):
         self.assertEqual(pick("     0 valid identities found\n"), "")
+
+
+def list_identities(find_identity_output):
+    result = subprocess.run(
+        ["bash", str(SIGN_APP), "--list-identities"],
+        input=find_identity_output, capture_output=True, text=True, check=True,
+    )
+    return result.stdout.split()
+
+
+class CandidateOrderTests(unittest.TestCase):
+    def test_every_candidate_best_first_each_once(self):
+        out = (
+            '  1) 1111111111111111111111111111111111111111 "Developer ID Application: X (AB)"\n'
+            '  2) 2222222222222222222222222222222222222222 "Apple Development: x (AB)"\n'
+            '  3) 4444444444444444444444444444444444444444 "Other Signer"\n'
+            '  4) 3333333333333333333333333333333333333333 "Apple Development: x (AB)"\n'
+            '  5) 5555555555555555555555555555555555555555 "Apple Development: x (AB)" (CSSMERR_TP_CERT_REVOKED)\n'
+            '  6) 2222222222222222222222222222222222222222 "Apple Development: x (AB)"\n'
+        )
+        self.assertEqual(list_identities(out), [
+            "2222222222222222222222222222222222222222",
+            "3333333333333333333333333333333333333333",
+            "1111111111111111111111111111111111111111",
+            "4444444444444444444444444444444444444444",
+        ])
+
+
+class RevocationCheckTests(unittest.TestCase):
+    def test_unknown_certificate_is_not_reported_revoked(self):
+        result = subprocess.run(["bash", str(SIGN_APP), "--is-revoked", "0" * 40],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1)
+
+    def test_each_candidate_is_checked_before_it_is_used(self):
+        text = SIGN_APP.read_text()
+        detect = text[text.index("detect_sign_identity() {"):]
+        detect = detect[:detect.index("\n}\n")]
+        self.assertIn("identity_is_revoked", detect)
+        self.assertIn("list_sign_identities", detect)
+        self.assertIn("-R ocsp", text)
+
+    def test_override_comes_first(self):
+        text = SIGN_APP.read_text()
+        self.assertLess(text.index('if [[ -n "${SPLICEKIT_SIGN_IDENTITY:-}" ]]'),
+                        text.index('IDENTITY="$(detect_sign_identity || true)"'))
 
 
 if __name__ == "__main__":

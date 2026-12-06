@@ -12,32 +12,75 @@
 # one (marked CSSMERR_TP_CERT_REVOKED) when Xcode has replaced it with a new
 # certificate of the same name, and macOS treats an app signed with a revoked
 # certificate as malware: it refuses to launch it and moves it to the Trash.
+# find-identity does not always know: a certificate Apple has revoked can be listed
+# as valid, with no CSSMERR_ mark, until something asks Apple. So each candidate is
+# also checked online (OCSP) before it is used, and one Apple reports revoked is
+# skipped. Offline, that check cannot answer and the certificate is used.
+#
+# SPLICEKIT_SIGN_IDENTITY overrides the choice: a SHA-1 hash or name, or "-" for an
+# ad-hoc signature.
 #
 # Usage: scripts/sign-app.sh <patched app> [entitlements.plist]
 #        scripts/sign-app.sh --pick-identity   (reads find-identity output on stdin)
+#        scripts/sign-app.sh --list-identities (the same, every candidate in order)
+#        scripts/sign-app.sh --is-revoked <SHA-1>  (exit 0 when Apple reports it revoked)
 
 set -u
 
-# An Apple Development identity if there is one, else a Developer ID, else any
-# codesigning identity; empty when there is none. Skips every identity that
-# find-identity marks with a CSSMERR_ status (revoked, expired, untrusted).
-pick_sign_identity() {
+# Every candidate identity, best first: Apple Development identities, then Developer
+# ID, then any other codesigning identity; nothing when there is none. Skips every
+# identity that find-identity marks with a CSSMERR_ status (revoked, expired,
+# untrusted), and lists each hash once.
+list_sign_identities() {
     awk '
         !/^ *[0-9]+\) [0-9A-F]+ "/ { next }
         /CSSMERR_/ { next }
-        /"Apple Development:/ && dev == "" { dev = $2 }
-        /"Developer ID Application:/ && devid == "" { devid = $2 }
-        first == "" { first = $2 }
+        seen[$2]++ { next }
+        /"Apple Development:/ { dev[nd++] = $2; next }
+        /"Developer ID Application:/ { devid[ni++] = $2; next }
+        { other[no++] = $2 }
         END {
-            if (dev != "") print dev;
-            else if (devid != "") print devid;
-            else if (first != "") print first;
+            for (i = 0; i < nd; i++) print dev[i];
+            for (i = 0; i < ni; i++) print devid[i];
+            for (i = 0; i < no; i++) print other[i];
         }'
+}
+
+# The best candidate: the first one list_sign_identities gives.
+pick_sign_identity() {
+    list_sign_identities | head -n 1
+}
+
+# True (0) when Apple's OCSP responder reports the certificate with this SHA-1 hash
+# revoked. Anything else -- not revoked, offline, no such certificate -- is false.
+identity_is_revoked() {
+    local hash="$1" tmp out
+    tmp="$(mktemp -t splicekit-cert)" || return 1
+    /usr/bin/security find-certificate -a -Z -p 2>/dev/null | awk -v h="$hash" '
+        /^SHA-1 hash:/ { current = $3 }
+        /-----BEGIN CERTIFICATE-----/ { keep = (current == h) }
+        keep { print }
+        /-----END CERTIFICATE-----/ { if (keep) exit }' > "$tmp"
+    if [[ ! -s "$tmp" ]]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    out="$(/usr/bin/security verify-cert -c "$tmp" -p codeSign -R ocsp 2>&1)"
+    rm -f "$tmp"
+    grep -q "CERT_REVOKED" <<<"$out"
 }
 
 if [[ "${1:-}" == "--pick-identity" ]]; then
     pick_sign_identity
     exit 0
+fi
+if [[ "${1:-}" == "--list-identities" ]]; then
+    list_sign_identities
+    exit 0
+fi
+if [[ "${1:-}" == "--is-revoked" ]]; then
+    identity_is_revoked "${2:?usage: sign-app.sh --is-revoked <SHA-1>}"
+    exit $?
 fi
 
 APP="${1:?usage: sign-app.sh <patched app> [entitlements.plist]}"
@@ -48,8 +91,19 @@ if [[ ! -d "$APP" ]]; then
     exit 1
 fi
 
+# The first candidate Apple does not report revoked; empty when there is none.
 detect_sign_identity() {
-    /usr/bin/security find-identity -v -p codesigning 2>/dev/null | pick_sign_identity
+    local candidate
+    while read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        if identity_is_revoked "$candidate"; then
+            echo "[!] Skipping certificate $candidate: Apple reports it revoked (macOS would move the app to the Trash)" >&2
+            continue
+        fi
+        echo "$candidate"
+        return 0
+    done < <(/usr/bin/security find-identity -v -p codesigning 2>/dev/null | list_sign_identities)
+    return 1
 }
 
 sign_all() {
@@ -82,12 +136,17 @@ sign_all() {
         --entitlements "$ENTITLEMENTS" "$APP" || return 1
 }
 
-IDENTITY="$(detect_sign_identity || true)"
-if [[ -n "$IDENTITY" ]]; then
-    echo "[i] Using signing identity: $IDENTITY"
+if [[ -n "${SPLICEKIT_SIGN_IDENTITY:-}" ]]; then
+    IDENTITY="$SPLICEKIT_SIGN_IDENTITY"
+    echo "[i] Using signing identity from SPLICEKIT_SIGN_IDENTITY: $IDENTITY"
 else
-    IDENTITY="-"
-    echo "[i] Signing ad-hoc (no Developer ID certificate on this Mac; that is expected)"
+    IDENTITY="$(detect_sign_identity || true)"
+    if [[ -n "$IDENTITY" ]]; then
+        echo "[i] Using signing identity: $IDENTITY"
+    else
+        IDENTITY="-"
+        echo "[i] Signing ad-hoc (no usable Developer certificate on this Mac; that is expected)"
+    fi
 fi
 
 if ! sign_all "$IDENTITY"; then
