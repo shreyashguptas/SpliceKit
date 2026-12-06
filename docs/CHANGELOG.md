@@ -8,6 +8,34 @@ that this fork has removed.
 
 ## [Unreleased]
 
+### Final Cut Pro's pop-ups: noticed, read in full, pictured, answered as chosen
+- **You hear about a pop-up on the next call.** While Final Cut Pro shows an alert, sheet or
+  modal window, every answer carries `pendingDialog` and every MCP tool's text starts with
+  one `NOTE:` line naming the pop-up's text and buttons. An edit is still refused (it
+  crashed FCP inside a modal loop), but the refusal now says what the pop-up says and lists
+  its numbered buttons instead of "showing a modal dialog (NSPanel)".
+- **`detect_dialog` reads all of it.** An alert's exact message and informative text (read
+  from its `NSAlert`), its buttons in NSAlert's order with return codes, its "Don't ask
+  again" checkbox and accessory text; text views, the rows of tables and outline views, and
+  pop-up menus (they were reported as buttons before). Buttons carry an `index`, `isDefault`
+  and `isCancel`. SwiftUI content is reported as unreadable instead of as nothing.
+  `detect_dialog(image=True)` returns a picture of each pop-up.
+- **The click tools find what `detect_dialog` finds, and number buttons the same way.** One
+  finder (modal, then sheets, a sheet on a sheet after its parent, then alert panels) and
+  one collector serve every dialog tool (`Sources/Bridge/SpliceKitDialogReader.m`); before,
+  `click_dialog_button(index=)` counted differently from the list and could press another
+  button, and fill/checkbox/popup/dismiss looked in fewer places. Every action tool takes
+  `dialog_index` for a pop-up other than the front one.
+- **Only the button you chose is pressed.** A partial title that matches more than one button
+  is refused with the candidates. `dismiss_dialog()` presses only a real Cancel; on a pop-up
+  without one it used to press the default button, and now it says so and lists the buttons.
+- **A successful click reads as one.** `click_dialog_button` / `dismiss_dialog` report
+  `dialogClosed` and `documentChanged` separately (Continue on an export alert changes
+  nothing in the project), and wait for the pop-up from outside FCP's main thread, so an
+  app-modal alert's close is seen.
+- Documented FCP's "has background tasks that are not yet complete" alert (exporting while
+  Stabilization or optical-flow analysis runs) in the dialog guide.
+
 ### Final Cut Pro 13.0
 Checked against Final Cut Pro 13.0 (build 460023): `make fcp-compat` found two names gone,
 and the full live tool sweep passes on the new release.

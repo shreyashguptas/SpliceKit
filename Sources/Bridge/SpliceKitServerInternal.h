@@ -398,6 +398,9 @@ BOOL SpliceKit_captureWindowIsOffSpace(NSWindow *window);
 #pragma mark - Defined in SpliceKitServerDialogs.m
 
 NSDictionary *SpliceKit_describeWindow(NSWindow *window);
+// The pop-ups holding Final Cut Pro in a modal loop (modal window, sheets): {front: the
+// first one described in full, count}, or nil. Main thread only.
+NSDictionary *SpliceKit_blockingDialogsOnMain(void);
 void SpliceKit_autoDismissBlockingDialogs(void);
 NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params);
 NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params);

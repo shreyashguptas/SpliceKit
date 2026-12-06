@@ -23,154 +23,178 @@ programmatically for fully automated workflows.
 
 Many FCP operations trigger dialogs that require user interaction — project
 creation, export settings, media handle warnings, save confirmations, and more.
-SpliceKit provides six tools for automating dialog interaction:
+SpliceKit provides six tools for reading and answering them:
 
 | Tool | Purpose |
 |------|---------|
-| `detect_dialog()` | Scan for open dialogs and inspect their contents |
-| `click_dialog_button(button)` | Click a button by title |
+| `detect_dialog(image=False)` | Read every open pop-up: text, numbered buttons, fields, lists, a picture |
+| `click_dialog_button(button / index)` | Press the button you chose |
 | `fill_dialog_field(value, index)` | Enter text in a field |
 | `toggle_dialog_checkbox(checkbox)` | Toggle a checkbox |
 | `select_dialog_popup(select)` | Choose from a dropdown menu |
-| `dismiss_dialog(action)` | Close the dialog |
+| `dismiss_dialog(action)` | Press the pop-up's Cancel (or its default) button |
 
-These tools work with all dialog types: modal windows, sheets, alerts, panels,
-progress dialogs, and share sheets.
+Every action tool also takes `dialog_index`, to act on a pop-up other than the front one.
+These tools work with all dialog types: modal windows, sheets, alerts, panels, progress
+dialogs, and share sheets. They all find pop-ups the same way, in the same order: the
+app-modal window first, then sheets (front window first, a sheet on a sheet after its
+parent), then other alert and dialog panels.
+
+**SpliceKit does not answer pop-ups for you.** Read the pop-up and choose. The only
+exceptions are FCP's "video properties not recognized" alert and the "Clips were trimmed to
+create the transition" alert right after a SpliceKit transition call.
+
+### You are told when a pop-up is open
+
+While a modal window or sheet is up, Final Cut Pro waits in its modal loop. Then:
+
+- **A call that changes the project is refused**, and the error says what the pop-up says
+  and lists its numbered buttons:
+
+  ```
+  Error: Final Cut Pro is showing a pop-up (modal): ""_stab test v3" has background tasks
+  that are not yet complete." (If you continue, these effects may be missing or have
+  reduced quality: Stabilization) — buttons: Continue, Cancel. 'timeline.action' cannot
+  run until it is answered: ...
+  Buttons: 0 "Continue" (default); 1 "Cancel" (cancel)
+  ```
+
+  Running edits inside a modal loop crashed Final Cut Pro in its own undo handler, so this
+  refusal stays.
+- **Every other call still answers, with one NOTE line on top** naming the pop-up:
+
+  ```
+  NOTE: Final Cut Pro is showing a pop-up: "..." — buttons: Continue, Cancel. It waits for
+  an answer: detect_dialog() for details, then click_dialog_button() to answer it.
+  ```
+
+  The bridge adds the same as `pendingDialog` (message, informativeText, buttons) to every
+  successful response, except `dialog.detect` and the `bridge.*`, `events.*`, `async.*` and
+  `fcpxml.importStatus` methods, which answer off the main thread on purpose.
 
 ---
 
 ## Detecting Dialogs
 
-Always call `detect_dialog()` first to understand what's currently showing:
-
 ```python
-detect_dialog()
+detect_dialog()             # text, buttons, fields, lists
+detect_dialog(image=True)   # ...and a picture of each pop-up
 ```
 
-Returns detailed information about all visible dialogs:
+For each pop-up:
 
-- **Dialog type** — modal, sheet, alert, panel, progress, share
-- **Title** — the dialog's title text
-- **Labels** — all text labels in the dialog
-- **Buttons** — available buttons with enabled/disabled status
-- **Text fields** — editable fields with current values
-- **Checkboxes** — with checked/unchecked state
-- **Popup menus** — with available options and current selection
+- **index** — its `dialog_index` (0 = the front one)
+- **type** — modal, sheet, alert, panel, progress, share; **blocksEdits** for a modal
+  window or sheet
+- **message / informativeText** — an alert's exact text (read from its `NSAlert`: an alert
+  window's delegate is the alert), else the first label; **text** — all readable text
+- **buttons** — each with its **index** (the one `click_dialog_button(index=)` presses),
+  title, enabled, **isDefault** (Return), **isCancel** (Escape) and, for an alert,
+  **returnCode** (1000 = first button). An alert's buttons are numbered in NSAlert's own
+  order: index 0 is its first, default button, wherever the layout draws it.
+- **checkboxes** — checkboxes and radio buttons; an alert's "Don't ask again" is marked
+  **isSuppressionButton**
+- **popups**, **textFields**, **labels**
+- **textViews** — long or scrolling text (`NSTextView`)
+- **tables** — lists of files or effects (`NSTableView` / `NSOutlineView`): the rows on
+  screen, and from the data source the rest, up to 100
+- **alert** — messageText, informativeText, alertStyle, showsSuppressionButton,
+  accessoryText
+- **unreadable** — SwiftUI content, which SpliceKit cannot read as text: look at the image
+- **imagePath** (with `image=True`) — the PNG, also returned inline by the MCP tool
 
-### Example Response
+The MCP tool heads the JSON with a summary you can act on:
 
-```json
-{
-  "dialogCount": 1,
-  "dialogs": [{
-    "type": "sheet",
-    "title": "New Project",
-    "buttons": [
-      {"title": "OK", "enabled": true},
-      {"title": "Cancel", "enabled": true}
-    ],
-    "textFields": [
-      {"index": 0, "value": "Untitled Project", "placeholder": "Name"}
-    ],
-    "checkboxes": [
-      {"title": "Use custom settings", "checked": false}
-    ],
-    "popupMenus": [
-      {"index": 0, "title": "Format", "selectedItem": "1080p HD",
-       "items": ["4K", "1080p HD", "720p HD"]}
-    ]
-  }]
-}
 ```
+[dialog_index 0] modal: "_stab test v3" has background tasks that are not yet complete.
+  If you continue, these effects may be missing or have reduced quality:
+  Stabilization
+  buttons: 0 "Continue" (default); 1 "Cancel" (cancel)
+```
+
+When Final Cut Pro's main thread does not answer within 3 s (a long import's progress
+sheet), `detect_dialog` answers from the window server instead: `mainThreadBusy: true`,
+window titles, sizes and levels only, and with `image=True` a picture of each.
+
+`view_tree=True` dumps each pop-up's raw view hierarchy, for one built from views SpliceKit
+does not know.
 
 ---
 
 ## Clicking Buttons
 
-Click a button in the active dialog:
-
 ```python
-# By title (case-insensitive, partial match)
-click_dialog_button(button="OK")
-click_dialog_button(button="Cancel")
-click_dialog_button(button="Share")
-click_dialog_button(button="Don't Save")
-click_dialog_button(button="Use Freeze Frames")
-
-# By index (0-based) when title is ambiguous
-click_dialog_button(index=0)   # first button
-click_dialog_button(index=1)   # second button
+click_dialog_button(button="Continue")           # by title
+click_dialog_button(index=1)                     # by the index detect_dialog lists
+click_dialog_button(button="Cancel", dialog_index=1)   # on the second pop-up
 ```
 
-Button matching is case-insensitive and supports partial matches, so
-`button="save"` will match "Save", "Don't Save", etc. Use the more specific
-string or index if there are multiple matches.
+A title matches exactly (case-insensitive) first. A partial title must match only one
+button: `button="Delete"` on a pop-up with "Delete Render Files" and "Delete All" is refused
+with both listed, instead of pressing the first. A checkbox or radio button named by its
+exact title is clicked too.
+
+The answer reports what was pressed (`clicked`, `index`, `returnCode` for an alert) and:
+
+- **dialogClosed** — the pop-up's window closed after the click
+- **documentChanged** — for a confirming button, the project changed (its undo state)
+
+Continue on an export alert closes the alert and changes nothing in the project: that is
+`dialogClosed: true, documentChanged: false`, a success. If the click opened another
+pop-up, the NOTE line at the top of the answer names it.
 
 ---
 
 ## Filling Text Fields
 
-Enter text in dialog fields:
-
 ```python
-# Fill the first text field (index 0)
-fill_dialog_field(value="My Project Name")
-
-# Fill a specific field by index
-fill_dialog_field(value="30", index=1)  # second field
+fill_dialog_field(value="My Project Name")      # the first field
+fill_dialog_field(value="30", index=1)          # the second field
 ```
 
-Use `detect_dialog()` first to see available text fields and their current
-values. The index is 0-based.
+Use `detect_dialog()` first to see available text fields and their current values. A
+secure field's value is never read back.
 
 ---
 
 ## Toggling Checkboxes
 
-Toggle or explicitly set checkbox state:
-
 ```python
-# Toggle a checkbox (case-insensitive partial match on title)
-toggle_dialog_checkbox(checkbox="Use custom settings")
-
-# Explicitly set to checked
-toggle_dialog_checkbox(checkbox="Use custom settings", checked=True)
-
-# Explicitly set to unchecked
-toggle_dialog_checkbox(checkbox="Include captions", checked=False)
+toggle_dialog_checkbox(checkbox="Use custom settings")                  # toggle
+toggle_dialog_checkbox(checkbox="Use custom settings", checked=True)    # set
+toggle_dialog_checkbox(index=0, checked=False)                          # by index
 ```
+
+An exact title wins; a partial title must match only one checkbox.
 
 ---
 
 ## Selecting from Popups
 
-Choose an item from a dropdown/popup menu:
-
 ```python
-# Select by item title
 select_dialog_popup(select="4K")
-select_dialog_popup(select="ProRes 422")
-
-# If there are multiple popup menus, specify which one (0-based)
-select_dialog_popup(select="24p", popup_index=1)
+select_dialog_popup(select="24p", popup_index=1)   # the second pop-up menu
 ```
 
 ---
 
 ## Dismissing Dialogs
 
-Close the current dialog with a standard action:
-
 ```python
-# Click the default button (usually OK/Share/Done)
-dismiss_dialog(action="default")
-
-# Click Cancel or press Escape
-dismiss_dialog(action="cancel")
-
-# Explicitly look for OK/Done/Share
-dismiss_dialog(action="ok")
+dismiss_dialog()                     # press its Cancel button (isCancel)
+dismiss_dialog(action="default")     # press its default button (usually OK/Share/Done)
 ```
+
+`dismiss_dialog()` presses only a real Cancel (Escape, or titled Cancel). A pop-up with
+no Cancel button is left open and the error lists its buttons: choose one and press it with
+`click_dialog_button`. ("Don't Save" is not a cancel: it discards changes.)
+
+### What SpliceKit cannot answer
+
+- **Save/Open file panels** run out of process: they can be cancelled, not confirmed. Use a
+  tool that takes an explicit path instead.
+- **macOS's own prompts** (privacy permissions, "Final Cut Pro quit unexpectedly",
+  Gatekeeper) belong to other processes and are invisible to the bridge.
 
 ---
 
@@ -224,6 +248,34 @@ click_dialog_button(button="OK")
 # Option C: Cancel
 click_dialog_button(button="Cancel")
 ```
+
+### "Background tasks that are not yet complete"
+
+Shown when you share or export a project while a background job it needs (Stabilization,
+optical-flow retiming) is still running. It is Final Cut Pro's own alert (Flexo's
+`FFTranscodeMissingOpticalFlow*` strings):
+
+> **"<project>" has background tasks that are not yet complete.**
+> If you continue, these effects may be missing or have reduced quality:
+> Stabilization
+> [Cancel] [Continue]
+
+`share_project` returns before the alert appears, so the next call carries the NOTE line.
+
+```python
+share_project("Export File")
+detect_dialog()                          # message, the effects named, 0 "Continue" (default), 1 "Cancel"
+click_dialog_button(button="Cancel")     # wait for the background task, export later
+# or
+click_dialog_button(button="Continue")   # export now; FCP then opens its export sheet
+dismiss_dialog()                         # ...which can be cancelled like any sheet
+```
+
+Wait for the job (FCP's Background Tasks window) and share again for a full-quality export;
+Continue exports without the unfinished effect, or with it at reduced quality.
+
+Which Flexo method shows this alert, and whether as an app-modal alert or a sheet, is not
+yet confirmed live; the tools read and answer it either way.
 
 ### Save Changes Dialog
 

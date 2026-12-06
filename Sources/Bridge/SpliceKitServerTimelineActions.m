@@ -236,22 +236,7 @@ NSDictionary *SpliceKit_annotatePendingDialog(NSDictionary *result, NSString *ac
             for (int pass = 0; pass < passes && !dialog; pass++) {
                 // A sheet is attached on the next run-loop turn; give it one short one.
                 if (pass == 1) [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
-                NSWindow *modal = [NSApp modalWindow];
-                if (modal) {
-                    NSMutableDictionary *d = [SpliceKit_describeWindow(modal) mutableCopy];
-                    d[@"type"] = @"modal";
-                    dialog = d;
-                    break;
-                }
-                for (NSWindow *w in [NSApp windows]) {
-                    NSWindow *sheet = [w attachedSheet];
-                    if (!sheet || ![sheet isVisible]) continue;
-                    NSMutableDictionary *d = [SpliceKit_describeWindow(sheet) mutableCopy];
-                    d[@"type"] = @"sheet";
-                    d[@"parentWindow"] = [w title] ?: @"";
-                    dialog = d;
-                    break;
-                }
+                dialog = SpliceKit_blockingDialogsOnMain()[@"front"];
             }
         } @catch (NSException *e) { dialog = nil; }
     });
