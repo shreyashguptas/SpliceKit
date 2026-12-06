@@ -16,7 +16,8 @@
 //   1. the app-modal window's sheets, deepest first, then the app-modal window itself
 //      ([NSApp modalWindow], e.g. -[NSAlert runModal]),
 //   2. sheets, front window first, the deepest sheet of a chain before its parents,
-//   3. (unless blockingOnly) alerts that are neither: windows whose delegate is an NSAlert.
+//   3. (unless blockingOnly) alerts that are neither: windows whose delegate is an NSAlert,
+//      or whose class name contains "AlertPanel".
 // Each entry is @{@"window": NSWindow, @"type": modal|sheet|alert,
 // @"parentWindow": title (sheets)}. Final Cut Pro's other panels (the Keyword Editor,
 // Background Tasks, HUDs, non-modal progress or share windows) and overlays such as
@@ -42,8 +43,6 @@ NSAlert *SpliceKitDialog_alertForWindow(NSWindow *window);
 // views, whose content AppKit cannot read).
 NSDictionary<NSString *, NSArray *> *SpliceKitDialog_collect(NSWindow *window);
 
-BOOL SpliceKitDialog_buttonIsCheckboxLike(NSButton *button, BOOL *outIsRadio);
-
 // The full description detect_dialog returns for one window: title, class, frame,
 // message / informativeText (an alert's exact text, else the first label), text (all
 // readable text), buttons with index / isDefault / isCancel / returnCode, checkboxes,
@@ -58,11 +57,12 @@ NSButton *SpliceKitDialog_resolveButton(NSArray<NSButton *> *buttons, NSString *
                                          NSNumber *index, NSString **error);
 
 // A short form of a description for responses that only need to say a pop-up is up:
-// {type, title, message, informativeText, buttons: [titles], dialogIndex, dialogCount}.
+// {type, title, message (else the summary), informativeText, buttons: [titles],
+// dialogIndex, dialogCount; for a Save/Open panel isFilePanel, panelKind, nameField}.
 NSDictionary *SpliceKitDialog_shortSummary(NSDictionary *description);
 
 // One line naming a pop-up by its text and buttons:
-//   "\"<message>\" (<informative>) -- buttons: Cancel, Continue"
+//   "\"<message>\" (<informative>) — buttons: Cancel, Continue"
 NSString *SpliceKitDialog_oneLine(NSDictionary *descriptionOrSummary);
 
 // The refusal sent when `method` cannot run because the pop-up `description` is open.
@@ -73,5 +73,6 @@ NSString *SpliceKitDialog_blockingMessage(NSDictionary *description, NSString *m
 // nothing). *how says which was used. nil when neither works.
 NSData *SpliceKitDialog_capturePNG(NSWindow *window, NSString **how);
 
-// A flat dump of a view hierarchy (class, title, frame, depth), capped at maxNodes.
-NSArray *SpliceKitDialog_describeViewTree(NSView *root, NSUInteger maxNodes);
+// A PNG of window `number` from the window server alone, or nil. Needs nothing from the
+// main thread: detect_dialog uses it while Final Cut Pro's main thread is busy.
+NSData *SpliceKitDialog_windowServerPNG(CGWindowID number);

@@ -121,7 +121,8 @@ POP-UPS: while FCP shows an alert, sheet or modal window, edits are refused with
   picture; answers from the window server when FCP's main thread is busy) -> choose the answer yourself -> click_dialog_button(title or index; dialog_index for
   a pop-up other than the front one). fill_dialog_field / select_dialog_popup /
   toggle_dialog_checkbox / dismiss_dialog (presses Cancel only; save/open panels cannot be
-  confirmed from the bridge). Nothing is answered for you.
+  confirmed from the bridge). Nothing is answered for you, except FCP's "video properties
+  not recognized" alert and apply_transition's "Clips were trimmed" alert (Keep Transition).
 ESCAPE HATCHES (last resort, raw ObjC): call_method_with_args, call_method, get_object_property,
   raw_call, debug_eval; explore_class / search_methods find a selector; release_all_handles releases
   handles. lua_execute runs Lua inside FCP.

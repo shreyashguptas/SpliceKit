@@ -109,6 +109,26 @@ class RevocationCheckTests(unittest.TestCase):
         self.assertIn("list_sign_identities", detect)
         self.assertIn("-R ocsp", text)
 
+    def test_the_question_to_apple_has_a_time_limit(self):
+        # A slow OCSP responder must not hold `make deploy`: the helper cuts a command off,
+        # passes a fast one's output and exit code through, and does not keep a $(...)
+        # waiting on its watcher.
+        text = SIGN_APP.read_text()
+        helper = text[text.index("run_with_timeout() {"):]
+        helper = helper[:helper.index("\n}\n") + 3]
+        self.assertIn("run_with_timeout 10 /usr/bin/security verify-cert", text)
+        script = helper + """
+start=$SECONDS; out="$(run_with_timeout 1 sleep 20)"; echo "slow $? $((SECONDS-start))"
+start=$SECONDS; out="$(run_with_timeout 5 sh -c 'echo hi; exit 3')"; echo "fast $? $out $((SECONDS-start))"
+"""
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        slow, fast = result.stdout.split("\n")[:2]
+        _, code, seconds = slow.split()
+        self.assertNotEqual(code, "0")
+        self.assertLessEqual(int(seconds), 3)
+        self.assertEqual(fast.split()[:3], ["fast", "3", "hi"])
+        self.assertLessEqual(int(fast.split()[3]), 1)
+
     def test_override_comes_first(self):
         text = SIGN_APP.read_text()
         self.assertLess(text.index('if [[ -n "${SPLICEKIT_SIGN_IDENTITY:-}" ]]'),

@@ -253,7 +253,7 @@ static NSDictionary *SpliceKit_blockingDialog(double timeout) {
     __block NSDictionary *blocking = nil;
     SpliceKit_executeOnMainThreadWithTimeout(^{
         @try {
-            blocking = SpliceKit_blockingDialogsOnMain()[@"front"];
+            blocking = SpliceKit_frontBlockingDialogOnMain();
         } @catch (NSException *e) { blocking = nil; }
     }, timeout, NO);
     return blocking;
@@ -362,7 +362,7 @@ NSDictionary *SpliceKit_handleRequest(NSDictionary *request) {
     }
 
     // Anything that changes the document waits while Final Cut Pro is busy; see
-    // SpliceKit_blockingModalWindow and SpliceKit_timelineIsTracking for the three
+    // SpliceKit_blockingDialog and SpliceKit_timelineIsTracking for the three
     // crashes this prevents.
     //
     // This narrows the window, it does not close it. The check is its own main-thread

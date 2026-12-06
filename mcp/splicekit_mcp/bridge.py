@@ -231,6 +231,7 @@ def _explain_bridge_error(method: str, error):
 _PENDING = threading.local()
 
 # Answer off the main thread without looking for pop-ups: they say nothing either way.
+# Keep in step with `answersOffMain` in Sources/Bridge/SpliceKitServer.m.
 _NO_DIALOG_CHECK_PREFIXES = ("bridge.", "events.", "async.")
 _NO_DIALOG_CHECK_METHODS = {"fcpxml.importStatus", "dialog.detect"}
 
@@ -254,7 +255,7 @@ def pending_dialog():
 def pending_dialog_note(pending: dict) -> str:
     """One line naming the pop-up: its text and buttons, and where to read more."""
     text = pending.get("text")
-    if not text:
+    if not text:   # an older dylib sends no "text": build what SpliceKitDialog_oneLine does
         message = str(pending.get("message") or pending.get("title") or "a dialog").strip()
         info = " ".join(str(pending.get("informativeText") or "").split())
         buttons = ", ".join(str(b) for b in pending.get("buttons") or []) or "(none)"

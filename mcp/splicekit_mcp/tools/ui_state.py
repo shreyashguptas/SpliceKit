@@ -1,7 +1,7 @@
 """Tools: playhead position, dialogs, viewer zoom, SpliceKit options."""
 
 from ..registry import DESTRUCTIVE, LOCAL_IDEMPOTENT, READ, splicekit_tool
-from ..bridge import _call_or_error, _err, _fmt, bridge
+from ..bridge import _call_or_error, _err, _error_text, _fmt, bridge
 from ..images import _image_content
 
 
@@ -29,9 +29,8 @@ def get_playhead_position() -> str:
 # ============================================================
 # Dialog Detection & Interaction
 # ============================================================
-# FCP pops up modal dialogs for various operations (project settings,
-# export, missing media, etc). These tools detect and interact with
-# them so the AI can handle dialogs without human intervention.
+# Final Cut Pro asks with alerts, sheets and modal windows (project settings, export,
+# missing media...). These tools read them and press the answer the caller chose.
 
 def _dialog_index_params(params: dict, dialog_index: int) -> dict:
     if dialog_index is not None and dialog_index >= 0:
@@ -103,10 +102,11 @@ def _dialog_headline(r: dict) -> str:
 
 @splicekit_tool("detect_dialog", READ)
 def detect_dialog(view_tree: bool = False, image: bool = False):
-    """Read every pop-up Final Cut Pro is showing: alerts, sheets, modal windows, panels.
+    """Read every pop-up Final Cut Pro is showing: modal windows, sheets and alerts.
 
     Each dialog is listed with its `index` (dialog_index for the action tools; 0 is the
-    front one: the modal window, else the first sheet) and:
+    front one: the deepest sheet on the modal window, else the modal window, else the
+    deepest sheet of the front window) and:
     - message / informativeText: an alert's exact text, else its first label; text: all
       of its readable text (labels, text views, table rows)
     - buttons, each with an `index` -- the index click_dialog_button(index=) presses --
@@ -119,7 +119,9 @@ def detect_dialog(view_tree: bool = False, image: bool = False):
       the project are refused and every other answer carries a NOTE naming it
 
     Read the pop-up and choose the answer yourself; then click_dialog_button. Nothing is
-    answered for you (except FCP's "video properties not recognized" alert).
+    answered for you, with two exceptions: FCP's "video properties not recognized" alert,
+    and the "Clips were trimmed to create the transition" alert right after
+    apply_transition (Keep Transition).
 
     Only windows waiting for an answer are pop-ups: the app-modal window, sheets and alerts.
     Final Cut Pro's tool windows (the Keyword Editor, Background Tasks, HUDs, overlays such
@@ -146,7 +148,7 @@ def detect_dialog(view_tree: bool = False, image: bool = False):
         params["image"] = True
     r = bridge.call("dialog.detect", **params)
     if _err(r):
-        return f"Error: {r.get('error', r)}"
+        return f"Error: {_error_text(r.get('error', r))}"
     head = _dialog_headline(r) if isinstance(r, dict) else ""
     text = (head + "\n\n" if head else "") + _fmt(r)
     if not image:
@@ -171,8 +173,8 @@ def click_dialog_button(button: str = "", index: int = -1, dialog_index: int = -
                 A checkbox or radio button named by its exact title is clicked too.
         index: The button's `index` as detect_dialog lists it (for an alert, 0 is its
                first, default button). -1 = use the title.
-        dialog_index: Which pop-up (detect_dialog's `index`); -1 = the front one (the
-               modal window, else the first sheet).
+        dialog_index: Which pop-up (detect_dialog's `index`); -1 = the front one
+               (index 0).
 
     The answer says what was pressed, whether the pop-up closed (dialogClosed) and, for
     a confirming button, whether the project changed (documentChanged). Continue on an
@@ -269,8 +271,10 @@ def dismiss_dialog(action: str = "cancel", dialog_index: int = -1) -> str:
                 for save/open panels, the panel's cancel:. A pop-up with no Cancel
                 button is left open and the error lists its buttons: choose one and
                 use click_dialog_button. Nothing else is pressed in its place.
-                "default" / "ok" - press the default (Return) button, else OK/Done/Share.
-                Not for save/open file panels; those cannot be confirmed from the bridge.
+                "default" / "ok" - press the default (Return) button; a pop-up without one
+                is left open and the error lists its buttons. Not for save/open file
+                panels; those cannot be confirmed from the bridge.
+                Any other value is refused.
         dialog_index: Which pop-up (detect_dialog's `index`); -1 = the front one.
     """
     return _call_or_error("dialog.dismiss", **_dialog_index_params({"action": action}, dialog_index))

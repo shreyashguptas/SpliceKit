@@ -69,18 +69,12 @@ def create_event() -> str:
 
 @splicekit_tool("create_library", DESTRUCTIVE)
 def create_library() -> str:
-    """Open the New Library dialog.
+    """Open Final Cut Pro's New Library panel (File > New > Library): a Save panel.
 
-    Opens a modal save/open panel. While it is open the bridge cannot serve
-    main-thread RPC; bridge_alive still responds. The panel cannot be confirmed
-    from the bridge — only dismiss_dialog(action=\"cancel\") closes it.
-
-    This tool cannot finish the job by itself. It opens Final Cut Pro's own panel and
-    stops there: a person has to type the name and click Save. Until they do, the panel
-    blocks every main-thread RPC on the bridge, so no other tool that reads or edits the
-    document will answer (bridge_alive still responds). If nobody is at the machine, call
-    dismiss_dialog(action="cancel") to close it again — that is the only way out from here.
-    Nothing is created when it is cancelled.
+    A Save panel draws its controls in another process, so the bridge can read it
+    (detect_dialog: its name and folder) and cancel it (dismiss_dialog()), but not save
+    it: a person at the Mac names the library and clicks Save. Edits are refused while it
+    is open; reads still answer. Nothing is created when it is cancelled.
     """
     return _call_or_error("project.createLibrary")
 

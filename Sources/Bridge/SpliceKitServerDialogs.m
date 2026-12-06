@@ -119,19 +119,16 @@ void SpliceKit_autoDismissBlockingDialogs(void) {
 static NSDictionary *SpliceKit_dialogUndoSettleSnapshot(void);
 static BOOL SpliceKit_dialogUndoSettleChanged(NSDictionary *before, NSDictionary *after);
 
-NSDictionary *SpliceKit_describeWindow(NSWindow *window) {
-    return SpliceKitDialog_describe(window, NO);
-}
-
 // dialogIndex: which pop-up an action is for (detect_dialog's `index`); nil = the front one.
 static NSNumber *SpliceKit_dialogIndexParam(id value) {
     return [value isKindOfClass:[NSNumber class]] ? value : nil;
 }
 
-// The pop-ups that hold Final Cut Pro in a modal loop (an app-modal window and sheets),
-// short form, for the dispatcher: the refusal of an edit and the pendingDialog note.
-// The first entry is described in full under "front". Main thread only.
-NSDictionary *SpliceKit_blockingDialogsOnMain(void) {
+// The front pop-up that holds Final Cut Pro in a modal loop (an app-modal window or a
+// sheet), described in full with its type, dialogIndex 0 and dialogCount; nil when none
+// is up. For the dispatcher's refusal of an edit and its pendingDialog note, and for the
+// actions that open one. Main thread only.
+NSDictionary *SpliceKit_frontBlockingDialogOnMain(void) {
     NSArray *blocking = SpliceKitDialog_candidates(YES, nil);
     if (blocking.count == 0) return nil;
     NSMutableDictionary *front = SpliceKitDialog_describe(blocking[0][@"window"], NO);
@@ -139,7 +136,7 @@ NSDictionary *SpliceKit_blockingDialogsOnMain(void) {
     front[@"dialogIndex"] = @0;
     front[@"dialogCount"] = @(blocking.count);
     if (blocking[0][@"parentWindow"]) front[@"parentWindow"] = blocking[0][@"parentWindow"];
-    return @{@"front": front, @"count": @(blocking.count)};
+    return front;
 }
 
 #pragma mark File panels
@@ -177,6 +174,15 @@ static BOOL SpliceKit_dispatchFilePanelCancel(NSWindow *window) {
     return YES;
 }
 
+// Cancels a Save/Open panel (its controls are drawn in another process, so -cancel: on
+// the panel is the only press that works) and starts the answer. nil if it would not.
+static NSMutableDictionary *SpliceKit_cancelFilePanel(NSWindow *window, NSString *clicked) {
+    if (!SpliceKit_dispatchFilePanelCancel(window)) return nil;
+    return [@{@"status": @"ok", @"action": @"cancel", @"clicked": clicked ?: @"Cancel",
+              @"dispatch": @"panelAction", @"panelAction": @"cancel:",
+              @"dialog": [window title] ?: @""} mutableCopy];
+}
+
 static BOOL SpliceKit_filePanelButtonTitleIsConfirm(NSString *title) {
     NSString *t = [[title lowercaseString] stringByTrimmingCharactersInSet:
                      [NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -189,21 +195,10 @@ static BOOL SpliceKit_filePanelButtonTitleIsCancel(NSString *title) {
     return [t isEqualToString:@"cancel"];
 }
 
-#pragma mark Window capture off the main thread
+#pragma mark Pictures
 
-// A PNG of window `number` from the window server, for detect_dialog while the main
-// thread is busy (CGWindowListCreateImage needs nothing from it).
-static NSData *SpliceKit_captureWindowNumberPNG(CGWindowID number) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    CGImageRef image = CGWindowListCreateImage(CGRectNull, kCGWindowListOptionIncludingWindow, number,
-                                               kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
-#pragma clang diagnostic pop
-    if (!image) return nil;
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-    CGImageRelease(image);
-    return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-}
+// detect_dialog(image=True) pictures at most this many pop-ups.
+static const NSUInteger kSpliceKitDialogMaxImages = 6;
 
 // The PNG for pop-up `index`. The window-server answer (main thread busy) uses its own
 // names: the main-thread read it gave up waiting for still runs later, and must not
@@ -259,7 +254,7 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
                 BOOL blocking = [c[@"type"] isEqualToString:@"modal"] || [c[@"type"] isEqualToString:@"sheet"];
                 d[@"blocksEdits"] = @(blocking);
                 if (blocking) blockingCount++;
-                if (wantImage && i < 6) {
+                if (wantImage && i < kSpliceKitDialogMaxImages) {
                     NSString *how = nil;
                     NSData *png = SpliceKitDialog_capturePNG(w, &how);
                     SpliceKit_attachImage(d, png, how, SpliceKit_dialogImagePath(i));
@@ -304,8 +299,8 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
             BOOL sheetLike = (layer == kCGNormalWindowLevel && frame.size.width < 900 && frame.size.height < 700);
             if ((modalLevel || sheetLike) && ![title containsString:@"Overlay"]) {
                 NSMutableDictionary *d = [w mutableCopy];
-                if (wantImage && likelyDialogs.count < 6) {
-                    NSData *png = SpliceKit_captureWindowNumberPNG((CGWindowID)[w[@"windowNumber"] unsignedIntValue]);
+                if (wantImage && likelyDialogs.count < kSpliceKitDialogMaxImages) {
+                    NSData *png = SpliceKitDialog_windowServerPNG((CGWindowID)[w[@"windowNumber"] unsignedIntValue]);
                     SpliceKit_attachImage(d, png, @"window server (CGWindowListCreateImage)",
                                           SpliceKit_dialogImagePathNamed(@"splicekit_dialog_busy",
                                                                          likelyDialogs.count));
@@ -331,7 +326,10 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
 
 #pragma mark Settling after a click
 
-static BOOL SpliceKit_dialogButtonIsCancelLike(NSButton *btn) {
+// A button that edits nothing when pressed (Cancel, Escape, Don't Save), so the settle
+// need not wait for the document to change. Not the same as a Cancel for dismiss_dialog:
+// Don't Save discards changes and is never pressed as a cancel.
+static BOOL SpliceKit_dialogButtonMakesNoEdit(NSButton *btn) {
     @try {
         NSString *keyEq = [btn keyEquivalent] ?: @"";
         NSString *title = [btn title] ?: @"";
@@ -451,29 +449,84 @@ static void SpliceKit_dialogSettle(NSMutableDictionary *answer, NSInteger window
     }
 }
 
+// The press both click_dialog_button and dismiss_dialog make, in two halves. On the main
+// thread: note the undo state, schedule the press, and keep what the wait needs
+// ({window, waitForUndo, undoBefore, token}; a file panel's cancel: needs only window).
+static NSDictionary *SpliceKit_dialogBeginPress(NSButton *target, NSWindow *window, BOOL callerOnMain) {
+    BOOL waitForUndo = !SpliceKit_dialogButtonMakesNoEdit(target);
+    NSMutableDictionary *press = [NSMutableDictionary dictionary];
+    press[@"window"] = @([window windowNumber]);
+    press[@"waitForUndo"] = @(waitForUndo);
+    if (waitForUndo) press[@"undoBefore"] = SpliceKit_dialogUndoSettleSnapshot();
+    press[@"token"] = SpliceKit_dialogPressSoon(target, callerOnMain);
+    return press;
+}
+
+// Off the main thread: wait for the press and its effect, and give the answer (an error
+// with pressed: false when the press never ran). press nil: nothing to wait for.
+static NSDictionary *SpliceKit_dialogFinishPress(NSMutableDictionary *answer, NSDictionary *press) {
+    if (press) {
+        SpliceKit_dialogSettle(answer, [press[@"window"] integerValue], press[@"undoBefore"],
+                               [press[@"waitForUndo"] boolValue], press[@"token"]);
+    }
+    if (answer[@"error"]) return @{@"error": answer[@"error"], @"pressed": @NO};
+    return answer;
+}
+
+// Every edit Final Cut Pro makes closes an undo group on an FFUndoManager (an add-marker
+// closes two; reads, seeks and the text typed into a pop-up's field close none, and an
+// undo or redo posts its own notification). Counting them tells an edit from no edit even
+// when the new edit has the same undo name as the last one, which comparing names alone
+// could not. The observer is added the first time a click takes a snapshot.
+static _Atomic long sSpliceKitUndoChanges = 0;
+
+static void SpliceKit_dialogObserveUndoChanges(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class ffUndo = NSClassFromString(@"FFUndoManager");
+        void (^count)(NSNotification *) = ^(NSNotification *note) {
+            if (!ffUndo || [note.object isKindOfClass:ffUndo]) sSpliceKitUndoChanges++;
+        };
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        for (NSNotificationName name in @[NSUndoManagerDidCloseUndoGroupNotification,
+                                          NSUndoManagerDidUndoChangeNotification,
+                                          NSUndoManagerDidRedoChangeNotification]) {
+            [center addObserverForName:name object:nil queue:nil usingBlock:count];
+        }
+    });
+}
+
 static NSDictionary *SpliceKit_dialogUndoSettleSnapshot(void) {
+    SpliceKit_dialogObserveUndoChanges();
+    NSNumber *changes = @((long)sSpliceKitUndoChanges);
     id um = SpliceKit_getUndoManager();
-    if (!um) return @{@"canUndo": @NO, @"undoActionName": @""};
+    if (!um) return @{@"changes": changes, @"canUndo": @NO, @"undoActionName": @""};
     BOOL canUndo = ((BOOL (*)(id, SEL))objc_msgSend)(um, @selector(canUndo));
     id undoName = canUndo ? ((id (*)(id, SEL))objc_msgSend)(um, @selector(undoActionName)) : nil;
     NSString *name = [undoName isKindOfClass:[NSString class]] ? undoName : @"";
-    return @{@"canUndo": @(canUndo), @"undoActionName": name};
+    return @{@"changes": changes, @"canUndo": @(canUndo), @"undoActionName": name};
 }
 
 static BOOL SpliceKit_dialogUndoSettleChanged(NSDictionary *before, NSDictionary *after) {
     if (!before || !after) return NO;
+    if (![before[@"changes"] isEqual:after[@"changes"]]) return YES;
     if ([before[@"canUndo"] boolValue] != [after[@"canUndo"] boolValue]) return YES;
     return ![[before[@"undoActionName"] description] isEqualToString:[after[@"undoActionName"] description]];
 }
 
-// What a response says about the pop-up an action was taken on.
-static NSString *SpliceKit_dialogLabel(NSWindow *window) {
+// What a response says about the pop-up an action was taken on: an alert's message, a
+// real window title, else the summary of its description (described here when nil).
+static NSString *SpliceKit_dialogLabelFrom(NSWindow *window, NSDictionary *description) {
     NSAlert *alert = SpliceKitDialog_alertForWindow(window);
     if (alert.messageText.length) return alert.messageText;
     NSString *title = [window title];
     if (title.length && ![title isEqualToString:@"Window"]) return title;
-    NSDictionary *d = SpliceKitDialog_describe(window, NO);
+    NSDictionary *d = description ?: SpliceKitDialog_describe(window, NO);
     return d[@"summary"] ?: NSStringFromClass([window class]);
+}
+
+static NSString *SpliceKit_dialogLabel(NSWindow *window) {
+    return SpliceKit_dialogLabelFrom(window, nil);
 }
 
 #pragma mark click
@@ -491,10 +544,7 @@ NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
 
     __block NSMutableDictionary *answer = nil;
     __block NSDictionary *failure = nil;
-    __block NSInteger clickedWindow = 0;
-    __block NSDictionary *undoBefore = nil;
-    __block BOOL waitForUndo = NO;
-    __block NSMutableDictionary *pressToken = nil;
+    __block NSDictionary *press = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
             NSString *error = nil;
@@ -514,10 +564,8 @@ NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
                     return;
                 }
                 if (SpliceKit_filePanelButtonTitleIsCancel(buttonTitle) &&
-                    SpliceKit_dispatchFilePanelCancel(dialogWindow)) {
-                    answer = [@{@"status": @"ok", @"clicked": buttonTitle, @"dispatch": @"panelAction",
-                                @"panelAction": @"cancel:", @"dialog": [dialogWindow title] ?: @""} mutableCopy];
-                    clickedWindow = [dialogWindow windowNumber];
+                    (answer = SpliceKit_cancelFilePanel(dialogWindow, buttonTitle))) {
+                    press = @{@"window": @([dialogWindow windowNumber])};   // wait for it to close
                     return;
                 }
             }
@@ -557,25 +605,21 @@ NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
             NSAlert *alert = SpliceKitDialog_alertForWindow(dialogWindow);
             BOOL isAlertButton = alert && [[alert buttons] indexOfObjectIdenticalTo:target] != NSNotFound;
 
-            waitForUndo = [kind isEqualToString:@"button"] && !SpliceKit_dialogButtonIsCancelLike(target);
-            undoBefore = waitForUndo ? SpliceKit_dialogUndoSettleSnapshot() : nil;
-            if ([kind isEqualToString:@"button"]) pressToken = SpliceKit_dialogPressSoon(target, callerOnMain);
+            // A checkbox edits nothing and opens nothing: pressed here, nothing to wait for.
+            if ([kind isEqualToString:@"button"]) press = SpliceKit_dialogBeginPress(target, dialogWindow, callerOnMain);
             else [target performClick:nil];
 
             answer = [@{@"status": @"ok", @"clicked": [target title] ?: @"", @"kind": kind,
                         @"dialog": label ?: @"", @"dialogType": candidate[@"type"] ?: @""} mutableCopy];
             if (targetIndex != NSNotFound) answer[@"index"] = @(targetIndex);
             if (isAlertButton) answer[@"returnCode"] = @([target tag]);
-            clickedWindow = [kind isEqualToString:@"button"] ? [dialogWindow windowNumber] : 0;
         } @catch (NSException *e) {
             failure = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
     });
     if (failure) return failure;
     if (!answer) return @{@"error": @"Dialog click failed"};
-    if (clickedWindow) SpliceKit_dialogSettle(answer, clickedWindow, undoBefore, waitForUndo, pressToken);
-    if (answer[@"error"]) return @{@"error": answer[@"error"], @"pressed": @NO};
-    return answer;
+    return SpliceKit_dialogFinishPress(answer, press);
 }
 
 #pragma mark fill / checkbox / popup
@@ -671,20 +715,11 @@ NSDictionary *SpliceKit_handleDialogCheckbox(NSDictionary *params) {
                 return;
             }
 
-            if (checked) {
-                [targetCB setState:[checked boolValue] ? NSControlStateValueOn : NSControlStateValueOff];
-                // setState: alone updates the control but does not run its action, so
-                // a sheet that enables its OK button from the action never sees it.
-                @try {
-                    SEL action = [targetCB action];
-                    id target = [targetCB target];
-                    if (action && target) {
-                        ((void (*)(id, SEL, id))objc_msgSend)(target, action, targetCB);
-                    }
-                } @catch (NSException *e) {}
-            } else {
-                [targetCB performClick:nil];
-            }
+            // A click, the way a person sets it: it runs the checkbox's action, through
+            // the responder chain when it has no target, so a sheet that shows or enables
+            // controls from that action sees it. checked: only when it is not already so.
+            BOOL isOn = [targetCB state] == NSControlStateValueOn;
+            if (!checked || isOn != [checked boolValue]) [targetCB performClick:nil];
             result = @{@"status": @"ok", @"checkbox": [targetCB title] ?: @"",
                        @"checked": @((BOOL)([targetCB state] == NSControlStateValueOn)),
                        @"checkboxCount": @(found.count)};
@@ -752,15 +787,20 @@ NSDictionary *SpliceKit_handleDialogPopup(NSDictionary *params) {
 
 NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
     BOOL callerOnMain = [NSThread isMainThread];
-    NSString *action = [params[@"action"] isKindOfClass:[NSString class]] ? params[@"action"] : @"cancel";
+    NSString *action = [params[@"action"] isKindOfClass:[NSString class]]
+        ? [params[@"action"] lowercaseString] : @"cancel";
+    if ([action isEqualToString:@"ok"]) action = @"default";
+    // Anything else is refused: an unknown word must never say yes to the pop-up.
+    if (![action isEqualToString:@"cancel"] && ![action isEqualToString:@"default"]) {
+        return @{@"error": [NSString stringWithFormat:
+            @"Unknown action '%@': use \"cancel\" (only a real Cancel button) or \"default\" "
+            @"(its default button).", params[@"action"]]};
+    }
     NSNumber *dialogIndex = SpliceKit_dialogIndexParam(params[@"dialogIndex"]);
 
     __block NSMutableDictionary *answer = nil;
     __block NSDictionary *failure = nil;
-    __block NSInteger clickedWindow = 0;
-    __block NSDictionary *undoBefore = nil;
-    __block BOOL waitForUndo = NO;
-    __block NSMutableDictionary *pressToken = nil;
+    __block NSDictionary *press = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
             NSString *error = nil;
@@ -771,22 +811,17 @@ NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
             if (SpliceKit_windowIsSaveOrOpenPanel(dialogWindow)) {
                 if (![action isEqualToString:@"cancel"]) {
                     failure = SpliceKit_filePanelConfirmUnsupportedError(dialogWindow);
-                    return;
+                } else if ((answer = SpliceKit_cancelFilePanel(dialogWindow, @"Cancel"))) {
+                    press = @{@"window": @([dialogWindow windowNumber])};   // wait for it to close
+                } else {
+                    failure = @{@"error": @"Save/open panel did not respond to cancel:"};
                 }
-                if (SpliceKit_dispatchFilePanelCancel(dialogWindow)) {
-                    answer = [@{@"status": @"ok", @"action": @"cancel", @"dispatch": @"panelAction",
-                                @"panelAction": @"cancel:"} mutableCopy];
-                    clickedWindow = [dialogWindow windowNumber];
-                    return;
-                }
-                failure = @{@"error": @"Save/open panel did not respond to cancel:"};
                 return;
             }
 
             NSDictionary *description = SpliceKitDialog_describe(dialogWindow, NO);
             NSArray<NSButton *> *buttons = SpliceKitDialog_collect(dialogWindow)[@"buttons"];
             NSArray *buttonInfo = description[@"buttons"];
-            NSString *label = SpliceKit_dialogLabel(dialogWindow);
             NSButton *target = nil;
 
             if ([action isEqualToString:@"cancel"]) {
@@ -812,38 +847,23 @@ NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
                     if ([buttonInfo[i][@"isDefault"] boolValue] && [buttons[i] isEnabled]) { target = buttons[i]; break; }
                 }
                 if (!target) {
-                    for (NSButton *btn in buttons) {
-                        NSString *title = [btn title] ?: @"";
-                        if (([title caseInsensitiveCompare:@"OK"] == NSOrderedSame ||
-                             [title caseInsensitiveCompare:@"Done"] == NSOrderedSame ||
-                             [title caseInsensitiveCompare:@"Share"] == NSOrderedSame) && [btn isEnabled]) {
-                            target = btn; break;
-                        }
-                    }
-                }
-                if (!target) {
                     failure = @{@"error": [NSString stringWithFormat:
-                        @"No default/OK button found: %@. Press one with click_dialog_button.",
+                        @"This pop-up has no default button: %@. Press one with click_dialog_button.",
                         SpliceKitDialog_oneLine(description)]};
                     return;
                 }
             }
 
-            waitForUndo = !SpliceKit_dialogButtonIsCancelLike(target);
-            undoBefore = waitForUndo ? SpliceKit_dialogUndoSettleSnapshot() : nil;
-            pressToken = SpliceKit_dialogPressSoon(target, callerOnMain);
+            press = SpliceKit_dialogBeginPress(target, dialogWindow, callerOnMain);
             answer = [@{@"status": @"ok", @"action": action, @"clicked": [target title] ?: @"",
-                        @"dialog": label ?: @""} mutableCopy];
+                        @"dialog": SpliceKit_dialogLabelFrom(dialogWindow, description) ?: @""} mutableCopy];
             NSUInteger idx = [buttons indexOfObjectIdenticalTo:target];
             if (idx != NSNotFound) answer[@"index"] = @(idx);
-            clickedWindow = [dialogWindow windowNumber];
         } @catch (NSException *e) {
             failure = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
     });
     if (failure) return failure;
     if (!answer) return @{@"error": @"Dismiss failed"};
-    if (clickedWindow) SpliceKit_dialogSettle(answer, clickedWindow, undoBefore, waitForUndo, pressToken);
-    if (answer[@"error"]) return @{@"error": answer[@"error"], @"pressed": @NO};
-    return answer;
+    return SpliceKit_dialogFinishPress(answer, press);
 }

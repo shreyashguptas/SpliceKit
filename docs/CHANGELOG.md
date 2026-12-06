@@ -59,6 +59,19 @@ that this fork has removed.
   that the dialog tools fill and answer. They now watch for what actually opens and
   report it as `detect_dialog` reads it; a main thread that stops answering is still
   reported as a file panel. The save-panel timeout warning is given only for a save panel.
+- **A click sees every edit.** `documentChanged` came from comparing undo names, so a
+  second edit named like the first ("Add Marker" twice) read as no change. FCP's undo
+  groups are counted now (an edit closes one; a read, a seek or typing into a pop-up's
+  field closes none).
+- **`dismiss_dialog` refuses an action it does not know.** Any word other than
+  `cancel` or `default`/`ok` pressed the default button, so a typo could confirm a
+  "Replace". A pop-up with no default button is left open with its buttons listed (it
+  used to fall back to a button titled OK, Done or Share).
+- **`toggle_dialog_checkbox(checked=...)` runs the checkbox's action** through the
+  responder chain too, as a click does; it was skipped when the checkbox had no explicit
+  target, so the New Event sheet never showed its project settings.
+- **New Library says what it is**: a Save panel that edits wait for while reads still
+  answer, not one that stops every call.
 - **The picture shows the text.** When the window server gives no picture (no Screen
   Recording permission), the pop-up's views are drawn onto its own background colour; an
   alert's blurred backdrop used to come out transparent, and in Dark Mode its white text
@@ -80,6 +93,8 @@ that this fork has removed.
   revoked, trying the next and falling back to an ad-hoc signature. `SPLICEKIT_SIGN_IDENTITY`
   (a hash, a name, or `-` for ad hoc) overrides the choice; `--list-identities` and
   `--is-revoked <SHA-1>` show what it sees.
+  The question to Apple is given 10 s: offline or slow, the certificate is used, as
+  before, instead of holding `make deploy`.
 
 ### Final Cut Pro 13.0
 Checked against Final Cut Pro 13.0 (build 460023): `make fcp-compat` found two names gone,

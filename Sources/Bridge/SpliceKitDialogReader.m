@@ -72,7 +72,7 @@ NSAlert *SpliceKitDialog_alertForWindow(NSWindow *window) {
 // by the image the cell draws. FCP additionally ships button subclasses with
 // "Checkbox" in the class name. (-allowsMixedState is NO on an ordinary two-state
 // checkbox, and FCP's Remove Attributes sheet is built from stock NSButtons.)
-BOOL SpliceKitDialog_buttonIsCheckboxLike(NSButton *btn, BOOL *outIsRadio) {
+static BOOL SKD_buttonIsCheckboxLike(NSButton *btn, BOOL *outIsRadio) {
     if (outIsRadio) *outIsRadio = NO;
     if (!btn) return NO;
     @try {
@@ -131,7 +131,7 @@ NSDictionary<NSString *, NSArray *> *SpliceKitDialog_collect(NSWindow *window) {
                 descend = NO;
             } else if ([view isKindOfClass:[NSButton class]]) {
                 NSButton *btn = (NSButton *)view;
-                if (SpliceKitDialog_buttonIsCheckboxLike(btn, NULL)) {
+                if (SKD_buttonIsCheckboxLike(btn, NULL)) {
                     [checkboxes addObject:btn];
                 } else if ([btn title].length > 0) {
                     [buttons addObject:btn];
@@ -195,7 +195,7 @@ NSDictionary<NSString *, NSArray *> *SpliceKitDialog_collect(NSWindow *window) {
 
 #pragma mark - Buttons
 
-static BOOL SKD_buttonIsDefault(NSButton *b, NSWindow *window, NSAlert *alert, NSArray *alertButtonsWithKeys,
+static BOOL SKD_buttonIsDefault(NSButton *b, NSWindow *window, NSAlert *alert, NSArray *buttonsWithKeys,
                                 NSUInteger index) {
     @try {
         if ([[b keyEquivalent] isEqualToString:@"\r"]) return YES;
@@ -203,7 +203,7 @@ static BOOL SKD_buttonIsDefault(NSButton *b, NSWindow *window, NSAlert *alert, N
         if (defaultCell && defaultCell == [b cell]) return YES;
         // An alert that has not been shown yet has no key equivalents; NSAlert makes its
         // first button the default (Return) when it lays out.
-        if (alert && alertButtonsWithKeys.count == 0 && index == 0) return YES;
+        if (alert && buttonsWithKeys.count == 0 && index == 0) return YES;
     } @catch (NSException *e) {}
     return NO;
 }
@@ -395,7 +395,7 @@ static NSDictionary *SKD_readTable(NSTableView *table, NSUInteger tableIndex) {
 
 #pragma mark - View tree dump
 
-NSArray *SpliceKitDialog_describeViewTree(NSView *root, NSUInteger maxNodes) {
+static NSArray *SKD_describeViewTree(NSView *root, NSUInteger maxNodes) {
     NSMutableArray *nodes = [NSMutableArray array];
     if (!root) return nodes;
     if (maxNodes == 0) maxNodes = 2048;
@@ -491,9 +491,9 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
 
     // Buttons, numbered as click_dialog_button(index=) takes them.
     NSArray<NSButton *> *buttonObjects = els[@"buttons"];
-    NSMutableArray *alertButtonsWithKeys = [NSMutableArray array];
+    NSMutableArray *buttonsWithKeys = [NSMutableArray array];
     for (NSButton *b in buttonObjects) {
-        @try { if ([b keyEquivalent].length) [alertButtonsWithKeys addObject:b]; } @catch (NSException *e) {}
+        @try { if ([b keyEquivalent].length) [buttonsWithKeys addObject:b]; } @catch (NSException *e) {}
     }
     NSArray *alertButtons = nil;
     @try { alertButtons = alert ? [alert buttons] : nil; } @catch (NSException *e) {}
@@ -505,7 +505,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
         @try {
             d[@"title"] = [b title] ?: @"";
             d[@"enabled"] = @([b isEnabled]);
-            d[@"isDefault"] = @(SKD_buttonIsDefault(b, window, alert, alertButtonsWithKeys, i));
+            d[@"isDefault"] = @(SKD_buttonIsDefault(b, window, alert, buttonsWithKeys, i));
             d[@"isCancel"] = @(SKD_buttonIsCancel(b));
             d[@"keyEquivalent"] = [b keyEquivalent] ?: @"";
             d[@"tag"] = @([b tag]);
@@ -520,7 +520,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
     for (NSButton *btn in els[@"checkboxes"]) {
         @try {
             BOOL isRadio = NO;
-            SpliceKitDialog_buttonIsCheckboxLike(btn, &isRadio);
+            SKD_buttonIsCheckboxLike(btn, &isRadio);
             NSInteger state = [btn state];
             NSMutableDictionary *d = [@{
                 @"index": @(checkboxes.count),
@@ -722,7 +722,7 @@ NSMutableDictionary *SpliceKitDialog_describe(NSWindow *window, BOOL includeView
         info[@"noControls"] = @YES;
     }
     if (includeViewTree) {
-        @try { info[@"viewTree"] = SpliceKitDialog_describeViewTree([window contentView], 2048); }
+        @try { info[@"viewTree"] = SKD_describeViewTree([window contentView], 2048); }
         @catch (NSException *e) {}
     }
     SKD_addFilePanelInfo(window, info);
@@ -921,7 +921,7 @@ NSString *SpliceKitDialog_blockingMessage(NSDictionary *description, NSString *m
 
 // The rep drawn over an opaque fill of the window's background colour (in the window's
 // appearance), or nil when that cannot be done.
-static NSBitmapImageRep *SpliceKitDialog_onWindowBackground(NSBitmapImageRep *rep, NSWindow *window) {
+static NSBitmapImageRep *SKD_onWindowBackground(NSBitmapImageRep *rep, NSWindow *window) {
     CGImageRef image = [rep CGImage];
     if (!image) return nil;
     size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
@@ -953,31 +953,33 @@ static NSBitmapImageRep *SpliceKitDialog_onWindowBackground(NSBitmapImageRep *re
     return out;
 }
 
-NSData *SpliceKitDialog_capturePNG(NSWindow *window, NSString **how) {
-    if (!window) return nil;
-    CGImageRef image = NULL;
-    @try {
-        NSInteger number = [window windowNumber];
-        if (number > 0 && [window isVisible]) {
+NSData *SpliceKitDialog_windowServerPNG(CGWindowID number) {
+    if (number == 0) return nil;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            image = CGWindowListCreateImage(CGRectNull, kCGWindowListOptionIncludingWindow, (CGWindowID)number,
-                                            kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
+    CGImageRef image = CGWindowListCreateImage(CGRectNull, kCGWindowListOptionIncludingWindow, number,
+                                               kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution);
 #pragma clang diagnostic pop
-        }
-    } @catch (NSException *e) { image = NULL; }
-    if (image && (CGImageGetWidth(image) < 2 || CGImageGetHeight(image) < 2)) {
-        CGImageRelease(image);
-        image = NULL;
-    }
-    if (image) {
+    if (!image) return nil;
+    NSData *png = nil;
+    if (CGImageGetWidth(image) >= 2 && CGImageGetHeight(image) >= 2) {
         NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-        CGImageRelease(image);
-        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        if (png.length) {
-            if (how) *how = @"window server (CGWindowListCreateImage)";
-            return png;
-        }
+        png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    }
+    CGImageRelease(image);
+    return png.length ? png : nil;
+}
+
+NSData *SpliceKitDialog_capturePNG(NSWindow *window, NSString **how) {
+    if (!window) return nil;
+    NSData *fromServer = nil;
+    @try {
+        NSInteger number = [window windowNumber];
+        if (number > 0 && [window isVisible]) fromServer = SpliceKitDialog_windowServerPNG((CGWindowID)number);
+    } @catch (NSException *e) { fromServer = nil; }
+    if (fromServer) {
+        if (how) *how = @"window server (CGWindowListCreateImage)";
+        return fromServer;
     }
     // Not on screen, or the window server would not give it: draw the window's views.
     @try {
@@ -991,7 +993,7 @@ NSData *SpliceKitDialog_capturePNG(NSWindow *window, NSString **how) {
         // alert's blurred backdrop comes out transparent, and in Dark Mode its white text
         // then vanishes on a white image viewer. Put it on the window's own background
         // colour, resolved in the window's appearance.
-        NSBitmapImageRep *flat = SpliceKitDialog_onWindowBackground(rep, window);
+        NSBitmapImageRep *flat = SKD_onWindowBackground(rep, window);
         NSData *png = [(flat ?: rep) representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         if (png.length) {
             if (how) *how = @"view drawing (cacheDisplayInRect:)";

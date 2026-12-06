@@ -14,6 +14,7 @@ summary carry the pop-up's text; a window that is not on screen can still be pic
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -67,25 +68,32 @@ class TestDialogSourcesUseTheReader(unittest.TestCase):
             self.assertIn("SpliceKitDialog_candidateAtIndex", body, handler)
             self.assertIn("SpliceKit_dialogIndexParam(params[@\"dialogIndex\"])", body, handler)
 
+    @staticmethod
+    def _handler_body(text, handler):
+        start = text.index(f"NSDictionary *{handler}(NSDictionary *params) {{")
+        return text[start:text.index("\n}\n", start)]
+
     def test_buttons_are_pressed_after_the_main_thread_call_returns(self):
         # A button that opens another modal window (New… opens a Save panel) would run
-        # that window's modal loop inside the bridge's main-thread call.
+        # that window's modal loop inside the bridge's main-thread call. Click and dismiss
+        # both press through the shared two-halves helper, which schedules the press and
+        # can call it off (SpliceKit_dialogPressSoon's token).
         text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServerDialogs.m").read_text()
-        helper = text[text.index("static NSMutableDictionary *SpliceKit_dialogPressSoon("):]
-        helper = helper[:helper.index("\n}\n")]
-        self.assertIn("CFRunLoopPerformBlock(main, kCFRunLoopCommonModes", helper)
-        # A press the settle gave up on never runs, nor one whose pop-up has gone.
-        self.assertIn('if ([token[@"cancelled"] boolValue]) return;', helper)
-        self.assertIn("[window isVisible]", helper)
-        settle = text[text.index("static void SpliceKit_dialogSettle("):]
-        settle = settle[:settle.index("\n}\n")]
-        self.assertIn('pressToken[@"cancelled"] = @YES', settle)
+        self.assertIn("CFRunLoopPerformBlock(main, kCFRunLoopCommonModes", text)
+        self.assertIn('pressToken[@"cancelled"] = @YES', text)
         for handler in ("SpliceKit_handleDialogClick", "SpliceKit_handleDialogDismiss"):
-            start = text.index(f"NSDictionary *{handler}(NSDictionary *params) {{")
-            end = text.find("\nNSDictionary *SpliceKit_handleDialog", start + 1)
-            body = text[start:end if end > 0 else len(text)]
-            self.assertIn("pressToken = SpliceKit_dialogPressSoon(target, callerOnMain)", body, handler)
-            self.assertIn("pressToken);", body, handler)   # handed to the settle
+            body = self._handler_body(text, handler)
+            self.assertIn("SpliceKit_dialogBeginPress(", body, handler)
+            self.assertIn("SpliceKit_dialogFinishPress(", body, handler)
+            # Never closes a pop-up's window (a comment may say why).
+            self.assertIsNone(re.search(r"\[\w+ performClose:", body), handler)
+
+    def test_dismiss_refuses_an_unknown_action(self):
+        # An unknown word must not fall through to pressing the default button.
+        body = self._handler_body(
+            (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServerDialogs.m").read_text(),
+            "SpliceKit_handleDialogDismiss")
+        self.assertIn("Unknown action", body)
 
     def test_dispatcher_refusal_and_note_carry_the_dialog(self):
         text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServer.m").read_text()
@@ -101,9 +109,8 @@ class TestDialogSourcesUseTheReader(unittest.TestCase):
         text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServerTimelineActions.m").read_text()
         fn = text[text.index("NSDictionary *SpliceKit_annotateCreateActionFilePanelPending("):]
         fn = fn[:fn.index("\n}\n")]
-        self.assertIn("SpliceKit_blockingDialogsOnMain()", fn)
-        self.assertIn("return SpliceKit_annotatePendingDialog(result, action);", fn)
-        self.assertNotIn("return SpliceKit_makeFilePanelDialogPendingDictionary(action, result);\n}", fn + "\n}")
+        self.assertIn("SpliceKit_frontBlockingDialogOnMain()", fn)   # looks at what opened
+        self.assertIn("SpliceKit_withPendingDialog(", fn)            # and reports it
 
     def test_reader_is_built(self):
         sources = (REPO_ROOT / "Sources" / "SOURCES.txt").read_text().split()

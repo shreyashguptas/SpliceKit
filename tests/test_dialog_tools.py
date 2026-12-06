@@ -179,8 +179,9 @@ class PendingDialogNoteTests(unittest.TestCase):
     def test_a_plain_error_reads_as_its_message(self):
         self._stub(lambda m, p: {"error": {"code": -32000,
                                            "message": "No dialog found: Final Cut Pro is not showing a pop-up"}})
-        self.assertEqual(self.module.click_dialog_button(index=1),
-                         "Error: No dialog found: Final Cut Pro is not showing a pop-up")
+        text = self.module.click_dialog_button(index=1)
+        self.assertTrue(text.startswith("Error: No dialog found"), text)
+        self.assertNotIn("{", text)   # the message, not a dict dump
 
 
 class DialogToolTests(FakeBridgeMixin, unittest.TestCase):

@@ -15,7 +15,8 @@
 # find-identity does not always know: a certificate Apple has revoked can be listed
 # as valid, with no CSSMERR_ mark, until something asks Apple. So each candidate is
 # also checked online (OCSP) before it is used, and one Apple reports revoked is
-# skipped. Offline, that check cannot answer and the certificate is used.
+# skipped. Offline, or with no answer within 10 s, that check cannot answer and the
+# certificate is used.
 #
 # SPLICEKIT_SIGN_IDENTITY overrides the choice: a SHA-1 hash or name, or "-" for an
 # ad-hoc signature.
@@ -51,8 +52,25 @@ pick_sign_identity() {
     list_sign_identities | head -n 1
 }
 
+# Run a command, killing it after $1 seconds; its output goes to stdout. macOS has no
+# timeout(1). A killed command reports nothing, so the caller reads it as "not revoked".
+run_with_timeout() {
+    local seconds="$1" pid watcher rc
+    shift
+    "$@" &
+    pid=$!
+    ( sleep "$seconds"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    watcher=$!
+    wait "$pid" 2>/dev/null
+    rc=$?
+    kill "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+    return $rc
+}
+
 # True (0) when Apple's OCSP responder reports the certificate with this SHA-1 hash
-# revoked. Anything else -- not revoked, offline, no such certificate -- is false.
+# revoked. Anything else -- not revoked, offline, no answer within 10 s, no such
+# certificate -- is false.
 identity_is_revoked() {
     local hash="$1" tmp out
     tmp="$(mktemp -t splicekit-cert)" || return 1
@@ -65,7 +83,7 @@ identity_is_revoked() {
         rm -f "$tmp"
         return 1
     fi
-    out="$(/usr/bin/security verify-cert -c "$tmp" -p codeSign -R ocsp 2>&1)"
+    out="$(run_with_timeout 10 /usr/bin/security verify-cert -c "$tmp" -p codeSign -R ocsp 2>&1)"
     rm -f "$tmp"
     grep -q "CERT_REVOKED" <<<"$out"
 }

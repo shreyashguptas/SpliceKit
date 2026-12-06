@@ -211,7 +211,7 @@ select_dialog_popup(select="24p", popup_index=1)   # the second pop-up menu
 
 ```python
 dismiss_dialog()                     # press its Cancel button (isCancel)
-dismiss_dialog(action="default")     # press its default button (usually OK/Share/Done)
+dismiss_dialog(action="default")     # press its default (Return) button, if it has one
 ```
 
 `dismiss_dialog()` presses only a real Cancel (Escape, or titled Cancel). A pop-up with
@@ -391,6 +391,6 @@ pop-up; read it with `detect_dialog()` and answer it with `click_dialog_button`.
 
 ---
 
-*Dialog automation operates on NSWindow, NSAlert, and NSPanel instances in
-FCP's window hierarchy. Button matching is case-insensitive with partial string
-matching. Always call `detect_dialog()` first to see what controls are available.*
+*Button titles match case-insensitively; an exact title wins, and a partial title that
+matches more than one button is refused with the candidates. Always call
+`detect_dialog()` first to see what the pop-up asks and which buttons it has.*
