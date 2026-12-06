@@ -360,6 +360,10 @@ The edit is a single paste, so `history_action("undo")` removes it in one step.
 
 - `open_project(name, event="")` — open a project by name (an exact name beats a longer one
   that contains it).
+- `rename_project(name, new_name, event="")` — rename a project, one undo step; refuses a name
+  another project in its event already has.
+- `rename_clip(handle, new_name)` — rename a timeline or browser clip by handle, one undo step
+  (the media file keeps its name).
 - `get_active_libraries()` — the libraries open in FCP.
 - `is_library_updating()` — whether any library is being updated or saved.
 - `browser_list_clips(event="")` — what is in the browser: name, event, duration, handle,
@@ -368,6 +372,7 @@ The edit is a single paste, so `history_action("undo")` removes it in one step.
 ### Put a clip into a library, and take one back out
 ```
 import_media(path="/path/to/clip.mov", event="My Event")   # add footage to an event
+import_media(path="/path/to/clip.mov", media="link")       # leave the file where it is (default copies it in)
 remove_browser_clip(name="clip", event="My Event")         # the exact inverse; file on disk untouched
 remove_browser_clip(name="Old Cut", include_projects=True) # a project is a whole timeline: opt in
 remove_browser_clip(name="clip", dry_run=True)             # see what would go first
@@ -587,9 +592,11 @@ open_transcript(file_url="/path/to/video.mp4") # transcribe a specific file (a p
 open_transcript(force_retranscribe=True)       # discard cache and re-transcribe (stops a run in progress)
 open_transcript(primary_storyline_only=True)   # leave connected clips (B-roll, music) out; remembered
 open_transcript(show=True)                     # also open the Transcript Editor (it stays closed otherwise)
+open_transcript(wait=True)                     # return when it is ready (timeout_seconds=600), no polling
 get_transcript()                               # first 1000 words + silences; status, skipped clips, progress
 get_transcript(start_seconds=60, end_seconds=120, fields="text,startTime,endTime", words_only=True)
 get_transcript(offset=1000)                    # next page (the answer says where the next page starts)
+get_transcript(path="~/t.json")                # every word to a file (JSON for .json, else text); short answer
 delete_transcript_words(start_index=5, count=3) # delete words 5-7 (removes video segment)
 move_transcript_words(start_index=10, count=2, dest_index=3) # reorder clips
 search_transcript("hello")                     # search for text in transcript
@@ -852,7 +859,30 @@ For each clip, SpliceKit:
 2. Sets the in/out range (mark in/out) to the clip boundaries
 3. Queues the export; the files appear in the folder as FCP renders them
 
-Set your default share destination in FCP first (File > Share > Add Destination).
+It shares to your default share destination (File > Share > Add Destination), set to
+save only while the batch is queued. The playhead is put back afterwards. The answer
+names a job: `export_status("export-1")` reports when every file is written.
+
+### Render a range of the timeline to a file (hear and see your own edit)
+```
+export_range(12.0, 18.0)                                # WAV of what the timeline plays there
+export_range(12.0, 18.0, kind="video", path="/tmp/review/cut.mov")   # H.264 + AAC movie
+export_range(0, 60, kind="both", wait_seconds=0)        # return at once with the job id
+export_status("export-2")                               # state, %, each file's size and length
+export_status()                                         # every export since FCP started
+```
+
+The same Share > Export File pipeline as File > Share, with no window: every effect,
+title, volume change and the mix are applied. `kind="audio"` writes a 48 kHz stereo WAV,
+`kind="video"` an H.264 movie with AAC audio at the project's size. The range is snapped
+to frames and the file is exactly that long (FCP's out mark includes the frame under it,
+so SpliceKit marks one frame before the end). The playhead is put back and the marked
+range cleared. Your own Share destinations are not changed (it shares to a copy of Export
+File), no file is opened or revealed when it is done, and an existing file is never
+overwritten (`name 2`). `path` is a folder (ending in `/`, or existing) or a file whose
+extension is replaced by the format's own; empty means a `SpliceKit Exports` folder in
+the temporary directory. Opening or revealing a file is suppressed only inside a folder
+an export is writing to, while it runs and for a minute after.
 
 ---
 
@@ -913,9 +943,13 @@ tool: Final Cut Pro's own renderer draws it, wherever the window is.
 ```
 capture_viewer()                     # screenshot viewer to /tmp/splicekit_viewer.png
 capture_viewer(path="/tmp/check.png") # screenshot to custom path
+capture_viewer(wait_seconds=0)       # don't wait for the playhead's frame (default waits up to 5 s)
 capture_timeline()                   # screenshot timeline to /tmp/splicekit_timeline.png
 capture_timeline(path="/tmp/tl.png") # screenshot to custom path
 ```
+`capture_viewer` first waits until the Viewer has drawn the frame at the playhead (it redraws a
+moment after a seek, seconds when FCP is in the background), so it is safe straight after
+`seek_to_time()`; the answer names the frame it shows, or warns that it may be stale.
 `capture_viewer`, `capture_timeline` and `capture_inspector` also return the image inline as MCP image
 content (`return_image=False` to skip), so any MCP client can look at it without reading the PNG.
 For one clip, `get_clip_info()` returns a frame of its source media file and `capture_clip_frame()` the

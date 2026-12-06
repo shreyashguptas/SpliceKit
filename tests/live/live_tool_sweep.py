@@ -676,6 +676,18 @@ CASES.update({
     "batch_export": Case(args={"scope": "selected", "folder": "$EXPORT_DIR"},
                          kind="write", select_before="$SPINE_CLIP", timeout=300,
                          expect=r"clips? queued"),
+    # One second of the timeline as a WAV and a movie, through the same Share pipeline
+    # with no window; the playhead is put back and the range cleared, so it is a read.
+    "export_range": read(start_seconds="$T_A", end_seconds="$T_B", kind="both",
+                         path="$EXPORT_DIR/", wait_seconds=150, timeout=180,
+                         expect=r"done \(100%\)"),
+    # No job named: lists the exports of this session (batch_export's and export_range's).
+    "export_status": read(),
+    # Undoable renames (Edit > Undo Rename Project / Rename Clip).
+    "rename_project": write(name=EXPECTED_PROJECT, new_name=EXPECTED_PROJECT + " (sweep)",
+                            undo="Rename Project", require_undo=True),
+    "rename_clip": write(handle="$SPINE_CLIP", new_name="sweep renamed clip",
+                         undo="Rename Clip", require_undo=True),
     "open_project": Case(args={"name": EXPECTED_PROJECT}, kind="write",
                          invalidates_handles=True),
     # Mark > Set Range Start / End (setSelectionStart: / setSelectionEnd:); a range

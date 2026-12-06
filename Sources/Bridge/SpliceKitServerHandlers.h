@@ -37,6 +37,8 @@ NSDictionary *SpliceKit_handleSpineGetItems(NSDictionary *params);
 NSDictionary *SpliceKit_handleSpineReorder(NSDictionary *params);
 NSDictionary *SpliceKit_handleDetectSceneChanges(NSDictionary *params);
 NSDictionary *SpliceKit_handleBatchExport(NSDictionary *params);
+NSDictionary *SpliceKit_handleExportRange(NSDictionary *params);
+NSDictionary *SpliceKit_handleExportStatus(NSDictionary *params);
 
 #pragma mark - Playback
 
@@ -60,6 +62,8 @@ void SpliceKit_installEffectDragSwizzlesNow(void);
 
 NSDictionary *SpliceKit_handleMenuExecute(NSDictionary *params);
 NSDictionary *SpliceKit_handleProjectOpen(NSDictionary *params);
+NSDictionary *SpliceKit_handleProjectRename(NSDictionary *params);
+NSDictionary *SpliceKit_handleClipRename(NSDictionary *params);
 NSDictionary *SpliceKit_handleFCPXMLImport(NSDictionary *params);
 NSDictionary *SpliceKit_handleFCPXMLExport(NSDictionary *params);
 NSDictionary *SpliceKit_handlePasteboardImportXML(NSDictionary *params);

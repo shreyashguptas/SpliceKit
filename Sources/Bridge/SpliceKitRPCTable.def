@@ -58,7 +58,9 @@ SK_RPC("timeline.getBeatGrid", SpliceKit_handleTimelineGetBeatGrid, @"safe", @"F
 SK_RPC("timeline.trimClipsToBeats", SpliceKit_handleTrimClipsToBeats, @"destructive", @"Trim clips to a beat grid.")
 SK_RPC("timeline.assembleRandomClipsToBeats", SpliceKit_handleAssembleRandomClipsToBeats, @"destructive", @"Build beat-synced cut from browser pool.")
 SK_RPC("timeline.batchActions", SpliceKit_handleBatchActions, @"destructive", @"Run a sequence of timeline+playback actions.")
-SK_RPC("timeline.batchExport", SpliceKit_handleBatchExport, @"destructive", @"Export each clip via Share.")
+SK_RPC("timeline.batchExport", SpliceKit_handleBatchExport, @"destructive", @"Export each clip via Share, with no window.")
+SK_RPC("timeline.exportRange", SpliceKit_handleExportRange, @"state_dependent", @"Render a timeline range to a WAV and/or H.264 movie via Share, no window.")
+SK_RPC("timeline.exportStatus", SpliceKit_handleExportStatus, @"safe", @"Progress, result and files of an exportRange or batchExport job.")
 SK_RPC("timeline.selectItems", SpliceKit_handleTimelineSelectItems, @"state_dependent", @"Select timeline items by handle (replace/add/remove); never moves the playhead.")
 SK_RPC("timeline.trimClip", SpliceKit_handleTimelineTrimClip, @"destructive", @"Ripple-trim one edit point of a clip by handle, by delta or to an absolute time.")
 SK_RPC("timeline.getClipInfo", SpliceKit_handleTimelineGetClipInfo, @"safe", @"Clip information by handle: Info inspector fields (name, notes, roles, source media file and its media representation) plus SpliceKit extras (timeline placement, effects, title text, markers, transcript words, a frame from the source media file).")
@@ -198,6 +200,8 @@ SK_RPC("project.createEvent", NULL, @"modal", @"Starts new event creation (may s
 // Dispatched explicitly in SpliceKit_handleRequest (result passed through SpliceKit_annotateCreateActionFilePanelPending).
 SK_RPC("project.createLibrary", NULL, @"modal", @"Starts new library creation (may show a save panel).")
 SK_RPC("project.open", SpliceKit_handleProjectOpen, @"state_dependent", @"Loads a project by name in the active library.")
+SK_RPC("project.rename", SpliceKit_handleProjectRename, @"destructive", @"Renames a project found by name (event optional), as one undo step; refuses a name another project in its event has.")
+SK_RPC("clip.rename", SpliceKit_handleClipRename, @"destructive", @"Renames a timeline or browser clip by handle, as one undo step.")
 
 // urlImport.* namespace
 SK_RPC("urlImport.start", SpliceKitURLImport_start, @"state_dependent", @"Begins a background URL import job.")

@@ -1747,6 +1747,9 @@ NSDictionary *SpliceKit_handlePlayback(NSDictionary *params) {
 NSDictionary *SpliceKit_handlePlaybackSeek(NSDictionary *params) {
     NSNumber *seconds = params[@"seconds"];
     if (!seconds) return @{@"error": @"seconds parameter required"};
+    // Record the Viewer's draws from the first seek on, so a capture_viewer right after it
+    // can tell the frame at the new playhead from the one it left.
+    SpliceKit_observeViewerDraws();
 
     __block NSDictionary *result = nil;
     SpliceKit_executeOnMainThread(^{

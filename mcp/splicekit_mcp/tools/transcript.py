@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 from ..registry import DESTRUCTIVE, LOCAL, LOCAL_IDEMPOTENT, READ, splicekit_tool
 from ..bridge import _call_or_error, _err, bridge
@@ -16,7 +17,8 @@ from ..bridge import _call_or_error, _err, bridge
 
 @splicekit_tool("open_transcript", LOCAL)
 def open_transcript(file_url: str = "", force_retranscribe: bool = False,
-                    primary_storyline_only: bool = None, show: bool = False) -> str:
+                    primary_storyline_only: bool = None, show: bool = False,
+                    wait: bool = False, timeout_seconds: float = 600) -> str:
     """Transcribe the timeline (or a file) for text-based editing.
 
     The Transcript Editor itself stays closed, so the user's edit is never interrupted:
@@ -40,6 +42,12 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
             Omit to keep the current setting (default: include). Clips turned down to
             -60 dB or lower (muted, e.g. -96 dB) are always left out.
         show: also open the Transcript Editor in FCP's main window (default False).
+        wait: return only when the transcript is ready (or failed), with its status, word
+            count and any skipped clips, instead of returning at once. Default False.
+        timeout_seconds: with wait, the longest to wait (default 600, at most 3600). When
+            the time runs out the answer says the run is still going and gives its
+            progress; open_transcript(wait=True) again keeps waiting (it does not restart
+            a run in progress).
 
     Clips that cannot be transcribed (no audio track, e.g. a screen recording; media on
     an unmounted volume; a file the transcriber cannot decode) are skipped and listed by
@@ -50,7 +58,7 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
     - Deleting words removes those segments from the timeline
     - Dragging words reorders clips on the timeline
 
-    Transcription is async - use get_transcript() to check progress and results.
+    Without wait, transcription is async: get_transcript() gives progress and results.
     """
     params = {}
     if file_url:
@@ -61,7 +69,54 @@ def open_transcript(file_url: str = "", force_retranscribe: bool = False,
         params["primaryStorylineOnly"] = bool(primary_storyline_only)
     if show:
         params["show"] = True
-    return _call_or_error("transcript.open", **params)
+    if not wait:
+        return _call_or_error("transcript.open", **params)
+    r = bridge.call("transcript.open", **params)
+    if _err(r):
+        return f"Error: {r.get('error', r)}"
+    return _wait_for_transcript(r, timeout_seconds)
+
+
+# How long a run may stay "idle" after open_transcript before the wait gives up on it:
+# the panel moves to "transcribing" as soon as the run starts.
+_TRANSCRIPT_IDLE_GRACE = 10.0
+
+
+def _wait_for_transcript(opened: dict, timeout_seconds: float) -> str:
+    """Poll transcript.getState until the run is ready or failed, or the time is up."""
+    timeout = max(1.0, min(3600.0, float(timeout_seconds or 600)))
+    started = time.monotonic()
+    # The bridge's "Use transcript.getState to check progress." is what this wait does.
+    message = (opened.get("message") or "Transcript opened.").replace(
+        " Use transcript.getState to check progress.", "")
+    interval = 0.5
+    while True:
+        state = bridge.call("transcript.getState", wordsOnly=True, limit=1, offset=0,
+                            includeSilences=False, includeText=False)
+        if _err(state):
+            return f"{message}\nError while waiting: {state.get('error', state)}"
+        status = state.get("status")
+        waited = time.monotonic() - started
+        if status in ("ready", "error"):
+            lines = [message, f"Waited {waited:.1f}s."] + _transcript_header_lines(state)
+            detail = state.get("errorMessage") or state.get("error")
+            if status == "error":
+                lines.append(f"Error: {detail or 'transcription failed; the bridge gave no reason.'}")
+            else:
+                lines.append("Read the words with get_transcript() (paged), or "
+                             "get_transcript(path=...) to write them all to a file.")
+            return "\n".join(lines)
+        if status == "idle" and waited >= _TRANSCRIPT_IDLE_GRACE:
+            return "\n".join([message, f"No transcription is running after {waited:.0f}s "
+                               "(status idle): nothing was transcribed. Is a project open, "
+                               "with clips that have audio?"] + _transcript_header_lines(state))
+        if waited >= timeout:
+            return "\n".join([message, f"Still {status or 'transcribing'} after {waited:.0f}s "
+                               "(the wait ran out; the run goes on). "
+                               "open_transcript(wait=True) waits again; get_transcript() "
+                               "shows progress."] + _transcript_header_lines(state))
+        time.sleep(min(interval, max(0.05, timeout - waited)))
+        interval = min(interval * 1.5, 3.0)
 
 
 def _transcript_header_lines(r: dict) -> list:
@@ -120,11 +175,12 @@ def _transcript_header_lines(r: dict) -> list:
 def get_transcript(start_seconds: float = None, end_seconds: float = None,
                    offset: int = 0, limit: int = 1000, fields: str = "",
                    words_only: bool = False, include_silences: bool = True,
-                   include_text: bool = False, format: str = "text") -> str:
+                   include_text: bool = False, format: str = "text", path: str = "") -> str:
     """Get the transcript: status, words with timestamps and speakers, and silences.
 
     A long timeline's full state is hundreds of thousands of characters, more than an
-    MCP answer can carry, so this returns one page of words at a time.
+    MCP answer can carry, so this returns one page of words at a time, or, with path,
+    writes every word to a file and answers with a short summary.
 
     Args:
         start_seconds / end_seconds: only words and silences overlapping this timeline
@@ -140,6 +196,10 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
             markers) in full, for the whole transcript. Default False.
         format: "text" (default, one line per word) or "json" (the bridge's answer as
             compact JSON, for parsing).
+        path: write the whole transcript (every word in the window, all pages; offset and
+            limit are ignored) to this file instead of answering with it: a plain path or
+            "~/...", folders created as needed. A path ending in .json is written as JSON
+            whatever format says. The answer is the status lines, the counts and the path.
 
     Status: idle / transcribing / ready / error. While transcribing, the progress line
     gives files done, percent, the transcriber's current step and the elapsed time, and
@@ -150,6 +210,10 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
     unreadable). Raw RPC: transcript.getState with wordsOnly, fields, startSeconds,
     endSeconds, offset, limit, includeSilences, includeText, includeGapBuckets.
     """
+    if path:
+        offset, limit = 0, 0
+        if str(path).lower().endswith(".json"):
+            format = "json"
     params = {"offset": max(0, int(offset or 0))}
     if limit and int(limit) > 0:
         params["limit"] = int(limit)
@@ -168,6 +232,8 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
     if _err(r):
         return f"Error: {r.get('error', r)}"
     if str(format).lower() == "json":
+        if path:
+            return _write_transcript_file(path, json.dumps(r, indent=1, ensure_ascii=False), r)
         return json.dumps(r, separators=(",", ":"), ensure_ascii=False)
 
     lines = _transcript_header_lines(r)
@@ -225,6 +291,29 @@ def get_transcript(start_seconds: float = None, end_seconds: float = None,
         lines.append("\nError: transcription failed, but the bridge reported no reason. "
                      "Check the SpliceKit log panel in Final Cut Pro for [Transcript] lines.")
 
+    if path:
+        return _write_transcript_file(path, "\n".join(lines) + "\n", r)
+    return "\n".join(lines)
+
+
+def _write_transcript_file(path: str, content: str, r: dict) -> str:
+    """Write a whole transcript to path; answer with the status lines and where it went."""
+    target = os.path.abspath(os.path.expanduser(str(path)))
+    if os.path.isdir(target):
+        return f"Error: {target} is a folder; give a file path, e.g. {os.path.join(target, 'transcript.json')}"
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except OSError as exc:
+        return f"Error: could not write {target}: {exc}"
+    words = r.get("words") or []
+    lines = _transcript_header_lines(r)
+    lines.append(f"Wrote {len(words)} words and {len(r.get('silences') or [])} silences "
+                 f"({len(content.encode('utf-8'))} bytes) to {target}")
+    detail = r.get("errorMessage") or r.get("error")
+    if detail:
+        lines.append(f"Error: {detail}")
     return "\n".join(lines)
 
 

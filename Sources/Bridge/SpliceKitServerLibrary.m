@@ -158,6 +158,99 @@ NSDictionary *SpliceKit_handleLibraryCreate(NSDictionary *params) {
 
 #pragma mark - Open Project by Name
 
+// The project `nameFilter` names (case-insensitive contains; an exact name wins over a
+// longer one that merely contains it), optionally only in events whose name contains
+// `eventFilter`, across every open library. Fills *info with project / event / library
+// (and the event object under "eventObject") or, when nothing matches, with an error that
+// lists every project. Main thread only.
+static id SpliceKit_findProjectByName(NSString *nameFilter, NSString *eventFilter, NSMutableDictionary *info) {
+    Class libDocClass = objc_getClass("FFLibraryDocument");
+    SEL copyLibsSel = NSSelectorFromString(@"copyActiveLibraries");
+    if (!libDocClass || ![libDocClass respondsToSelector:copyLibsSel]) {
+        info[@"error"] = @"FFLibraryDocument copyActiveLibraries is not available";
+        return nil;
+    }
+    id libs = ((id (*)(id, SEL))objc_msgSend)((id)libDocClass, copyLibsSel);
+    if (!libs || ![libs isKindOfClass:[NSArray class]] || [(NSArray *)libs count] == 0) {
+        info[@"error"] = @"No active libraries found";
+        return nil;
+    }
+
+    id foundSequence = nil, foundEventObject = nil;
+    BOOL foundExact = NO;
+    NSString *foundName = nil, *foundEvent = nil, *foundLibrary = nil;
+    NSMutableArray *allSequences = [NSMutableArray array];
+
+    // Walk each library's events, not -_deepLoadedSequences.
+    //
+    // Two things were wrong with the old walk. _deepLoadedSequences only answers
+    // sequences Final Cut Pro has already loaded, so a project that has not been
+    // opened yet in this session could not be opened by name at all. And the
+    // event name came from -[FFAnchoredSequence event], which FCP 12.3 does not
+    // answer: every entry reported event="" and so `event=` never matched
+    // anything, including the name it was looking at. The event is the object
+    // holding the sequence, which this walk has in hand.
+    SEL dnSel = @selector(displayName);
+    SEL eventsSel = NSSelectorFromString(@"events");
+    SEL hasItemsSel = NSSelectorFromString(@"hasContainedItems");
+    for (id lib in (NSArray *)libs) {
+        NSString *libName = [lib respondsToSelector:dnSel]
+            ? (((id (*)(id, SEL))objc_msgSend)(lib, dnSel) ?: @"") : @"";
+        if (![lib respondsToSelector:eventsSel]) continue;
+        id events = ((id (*)(id, SEL))objc_msgSend)(lib, eventsSel);
+        if (![events isKindOfClass:[NSArray class]]) continue;
+
+        for (id event in (NSArray *)events) {
+            NSString *seqEvent = [event respondsToSelector:dnSel]
+                ? (((id (*)(id, SEL))objc_msgSend)(event, dnSel) ?: @"") : @"";
+
+            for (id seq in SpliceKit_browserClipsOfEvent(event)) {
+                if (!SpliceKit_browserItemIsProject(seq)) continue;
+
+                NSString *seqName = [seq respondsToSelector:dnSel]
+                    ? (((id (*)(id, SEL))objc_msgSend)(seq, dnSel) ?: @"") : @"";
+                BOOL hasContent = [seq respondsToSelector:hasItemsSel]
+                    && ((BOOL (*)(id, SEL))objc_msgSend)(seq, hasItemsSel);
+                [allSequences addObject:@{
+                    @"name": seqName,
+                    @"event": seqEvent,
+                    @"library": libName,
+                    @"hasContent": @(hasContent),
+                }];
+
+                // Final Cut Pro hands out "QA Timeline 1" when "QA Timeline" is taken,
+                // and asking for "QA Timeline" used to open whichever of the two the walk
+                // reached first: an exact name wins.
+                BOOL nameMatch = [seqName localizedCaseInsensitiveContainsString:nameFilter];
+                BOOL eventMatch = eventFilter.length == 0 ||
+                    [seqEvent localizedCaseInsensitiveContainsString:eventFilter];
+                BOOL exact = [seqName caseInsensitiveCompare:nameFilter] == NSOrderedSame;
+                if (nameMatch && eventMatch && (!foundSequence || (exact && !foundExact))) {
+                    foundSequence = seq;
+                    foundEventObject = event;
+                    foundName = seqName;
+                    foundEvent = seqEvent;
+                    foundLibrary = libName;
+                    foundExact = exact;
+                }
+            }
+        }
+    }
+
+    if (!foundSequence) {
+        info[@"error"] = [NSString stringWithFormat:@"No project matching name='%@'%@ found. Available: %@",
+            nameFilter,
+            eventFilter.length ? [NSString stringWithFormat:@" event='%@'", eventFilter] : @"",
+            allSequences];
+        return nil;
+    }
+    info[@"project"] = foundName ?: @"";
+    info[@"event"] = foundEvent ?: @"";
+    info[@"library"] = foundLibrary ?: @"";
+    if (foundEventObject) info[@"eventObject"] = foundEventObject;
+    return foundSequence;
+}
+
 NSDictionary *SpliceKit_handleProjectOpen(NSDictionary *params) {
     NSString *nameFilter = params[@"name"];
     NSString *eventFilter = params[@"event"];
@@ -167,108 +260,10 @@ NSDictionary *SpliceKit_handleProjectOpen(NSDictionary *params) {
 
     SpliceKit_executeOnMainThread(^{
         @try {
-            // Step 1: Get active libraries
-            Class libDocClass = objc_getClass("FFLibraryDocument");
-            if (!libDocClass) {
-                result = @{@"error": @"FFLibraryDocument class not found"};
-                return;
-            }
-
-            SEL copyLibsSel = NSSelectorFromString(@"copyActiveLibraries");
-            if (![libDocClass respondsToSelector:copyLibsSel]) {
-                result = @{@"error": @"copyActiveLibraries not available"};
-                return;
-            }
-
-            id libs = ((id (*)(id, SEL))objc_msgSend)((id)libDocClass, copyLibsSel);
-            if (!libs || ![libs isKindOfClass:[NSArray class]] || [(NSArray *)libs count] == 0) {
-                result = @{@"error": @"No active libraries found"};
-                return;
-            }
-
-            // Step 2: Search across all libraries for matching sequence
-            id foundSequence = nil;
-            BOOL foundExact = NO;
-            NSString *foundName = nil;
-            NSString *foundEvent = nil;
-            NSString *foundLibrary = nil;
-            NSMutableArray *allSequences = [NSMutableArray array];
-
-            // Walk each library's events, not -_deepLoadedSequences.
-            //
-            // Two things were wrong with the old walk. _deepLoadedSequences only answers
-            // sequences Final Cut Pro has already loaded, so a project that has not been
-            // opened yet in this session could not be opened by name at all. And the
-            // event name came from -[FFAnchoredSequence event], which FCP 12.3 does not
-            // answer: every entry reported event="" and so `event=` never matched
-            // anything, including the name it was looking at. The event is the object
-            // holding the sequence, which this walk has in hand.
-            SEL dnSel = @selector(displayName);
-            for (id lib in (NSArray *)libs) {
-                NSString *libName = @"";
-                if ([lib respondsToSelector:dnSel]) {
-                    libName = ((id (*)(id, SEL))objc_msgSend)(lib, dnSel) ?: @"";
-                }
-
-                SEL eventsSel = NSSelectorFromString(@"events");
-                if (![lib respondsToSelector:eventsSel]) continue;
-                id events = ((id (*)(id, SEL))objc_msgSend)(lib, eventsSel);
-                if (![events isKindOfClass:[NSArray class]]) continue;
-
-                for (id event in (NSArray *)events) {
-                    NSString *seqEvent = @"";
-                    if ([event respondsToSelector:dnSel]) {
-                        seqEvent = ((id (*)(id, SEL))objc_msgSend)(event, dnSel) ?: @"";
-                    }
-
-                    for (id seq in SpliceKit_browserClipsOfEvent(event)) {
-                        if (!SpliceKit_browserItemIsProject(seq)) continue;
-
-                        NSString *seqName = @"";
-                        if ([seq respondsToSelector:dnSel]) {
-                            seqName = ((id (*)(id, SEL))objc_msgSend)(seq, dnSel) ?: @"";
-                        }
-
-                        BOOL hasContent = NO;
-                        SEL hasItemsSel = NSSelectorFromString(@"hasContainedItems");
-                        if ([seq respondsToSelector:hasItemsSel]) {
-                            hasContent = ((BOOL (*)(id, SEL))objc_msgSend)(seq, hasItemsSel);
-                        }
-
-                        [allSequences addObject:@{
-                            @"name": seqName,
-                            @"event": seqEvent,
-                            @"library": libName,
-                            @"hasContent": @(hasContent),
-                        }];
-
-                        // Match by name (case-insensitive contains), but an exact name
-                        // wins over a longer one that merely contains it. Final Cut Pro
-                        // hands out "QA Timeline 1" when "QA Timeline" is taken, and
-                        // asking for "QA Timeline" used to open whichever of the two the
-                        // walk reached first.
-                        BOOL nameMatch = [seqName localizedCaseInsensitiveContainsString:nameFilter];
-                        BOOL eventMatch = !eventFilter || eventFilter.length == 0 ||
-                            [seqEvent localizedCaseInsensitiveContainsString:eventFilter];
-                        BOOL exact = [seqName caseInsensitiveCompare:nameFilter] == NSOrderedSame;
-
-                        if (nameMatch && eventMatch && (!foundSequence || (exact && !foundExact))) {
-                            foundSequence = seq;
-                            foundName = seqName;
-                            foundEvent = seqEvent;
-                            foundLibrary = libName;
-                            foundExact = exact;
-                        }
-                    }
-                }
-            }
-
+            NSMutableDictionary *found = [NSMutableDictionary dictionary];
+            id foundSequence = SpliceKit_findProjectByName(nameFilter, eventFilter, found);
             if (!foundSequence) {
-                result = @{@"error": [NSString stringWithFormat:
-                    @"No project matching name='%@'%@ found. Available: %@",
-                    nameFilter,
-                    eventFilter ? [NSString stringWithFormat:@" event='%@'", eventFilter] : @"",
-                    allSequences]};
+                result = @{@"error": found[@"error"] ?: @"No project found"};
                 return;
             }
 
@@ -304,15 +299,130 @@ NSDictionary *SpliceKit_handleProjectOpen(NSDictionary *params) {
 
             result = @{
                 @"status": @"ok",
-                @"project": foundName ?: @"",
-                @"event": foundEvent ?: @"",
-                @"library": foundLibrary ?: @"",
+                @"project": found[@"project"] ?: @"",
+                @"event": found[@"event"] ?: @"",
+                @"library": found[@"library"] ?: @"",
             };
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }
     });
 
+    return result;
+}
+
+#pragma mark - Rename a project or clip
+
+// Sets an item's name the way renaming it in Final Cut Pro does: one undo step
+// ("Rename <what>"), FCP's own actionBegin / actionEnd around -setDisplayName:.
+// Main thread only. nil on success, else the error.
+static NSString *SpliceKit_renameModelObject(id object, NSString *newName, NSString *actionName) {
+    SEL beginSel = NSSelectorFromString(@"actionBegin:animationHint:deferUpdates:");
+    SEL endSel = NSSelectorFromString(@"actionEnd:save:error:");
+    SEL setSel = @selector(setDisplayName:);
+    if (![object respondsToSelector:setSel]) {
+        return [NSString stringWithFormat:@"a %@ has no name to change", NSStringFromClass([object class])];
+    }
+    BOOL inAction = [object respondsToSelector:beginSel] && [object respondsToSelector:endSel];
+    if (!inAction) {
+        return [NSString stringWithFormat:@"a %@ cannot be renamed as an undoable step", NSStringFromClass([object class])];
+    }
+    ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(object, beginSel, actionName, nil, YES);
+    NSError *error = nil;
+    BOOL saved = NO;
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(object, setSel, newName);
+    } @finally {
+        saved = ((BOOL (*)(id, SEL, id, BOOL, NSError **))objc_msgSend)(object, endSel, actionName, YES, &error);
+    }
+    if (!saved) return error.localizedDescription ?: @"Final Cut Pro did not save the rename";
+    return nil;
+}
+
+static NSString *SpliceKit_trimmedNewName(id raw, NSString **error) {
+    NSString *name = [raw isKindOfClass:[NSString class]]
+        ? [(NSString *)raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : nil;
+    if (name.length == 0) { *error = @"newName is required and cannot be blank"; return nil; }
+    if ([name rangeOfString:@"/"].location != NSNotFound || [name rangeOfString:@":"].location != NSNotFound) {
+        *error = @"newName cannot contain / or : (Final Cut Pro refuses them in names)";
+        return nil;
+    }
+    return name;
+}
+
+NSDictionary *SpliceKit_handleProjectRename(NSDictionary *params) {
+    NSString *nameFilter = [params[@"name"] isKindOfClass:[NSString class]] ? params[@"name"] : nil;
+    NSString *eventFilter = [params[@"event"] isKindOfClass:[NSString class]] ? params[@"event"] : nil;
+    if (nameFilter.length == 0) return @{@"error": @"name parameter required (the project's current name)"};
+    NSString *nameError = nil;
+    NSString *newName = SpliceKit_trimmedNewName(params[@"newName"], &nameError);
+    if (!newName) return @{@"error": nameError};
+
+    __block NSDictionary *result = nil;
+    SpliceKit_executeOnMainThread(^{
+        @try {
+            NSMutableDictionary *found = [NSMutableDictionary dictionary];
+            id project = SpliceKit_findProjectByName(nameFilter, eventFilter, found);
+            if (!project) { result = @{@"error": found[@"error"] ?: @"No project found"}; return; }
+            NSString *oldName = found[@"project"] ?: @"";
+            if (![oldName isEqualToString:newName]) {
+                // Two projects with one name in an event make open_project ambiguous; FCP's
+                // own rename refuses it too.
+                for (id other in SpliceKit_browserClipsOfEvent(found[@"eventObject"])) {
+                    if (other == project || !SpliceKit_browserItemIsProject(other)) continue;
+                    NSString *otherName = ((id (*)(id, SEL))objc_msgSend)(other, @selector(displayName));
+                    if ([otherName caseInsensitiveCompare:newName] == NSOrderedSame) {
+                        result = @{@"error": [NSString stringWithFormat:
+                            @"Event '%@' already has a project named '%@'; pick another name.",
+                            found[@"event"], otherName]};
+                        return;
+                    }
+                }
+                NSString *failure = SpliceKit_renameModelObject(project, newName, @"Rename Project");
+                if (failure) { result = @{@"error": [@"Rename failed: " stringByAppendingString:failure]}; return; }
+            }
+            NSString *now = ((id (*)(id, SEL))objc_msgSend)(project, @selector(displayName)) ?: @"";
+            result = @{@"status": @"ok", @"oldName": oldName, @"name": now,
+                       @"event": found[@"event"] ?: @"", @"library": found[@"library"] ?: @"",
+                       @"changed": @((BOOL)![oldName isEqualToString:now])};
+        } @catch (NSException *e) {
+            result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
+        }
+    });
+    return result;
+}
+
+// A timeline clip or a browser clip, by the handle get_timeline_clips / browser_list_clips
+// gave. Projects go through project.rename (it checks the name is free in the event).
+NSDictionary *SpliceKit_handleClipRename(NSDictionary *params) {
+    NSString *handle = [params[@"handle"] isKindOfClass:[NSString class]] ? params[@"handle"] : nil;
+    if (handle.length == 0) return @{@"error": @"handle parameter required (from get_timeline_clips or browser_list_clips)"};
+    NSString *nameError = nil;
+    NSString *newName = SpliceKit_trimmedNewName(params[@"newName"], &nameError);
+    if (!newName) return @{@"error": nameError};
+
+    __block NSDictionary *result = nil;
+    SpliceKit_executeOnMainThread(^{
+        @try {
+            id clip = SpliceKit_resolveHandle(handle);
+            if (!clip) { result = @{@"error": [NSString stringWithFormat:@"Handle not found: %@", handle]}; return; }
+            if (SpliceKit_browserItemIsProject(clip)) {
+                result = @{@"error": @"That handle is a project: rename it with rename_project(name, new_name)."};
+                return;
+            }
+            NSString *oldName = [clip respondsToSelector:@selector(displayName)]
+                ? (((id (*)(id, SEL))objc_msgSend)(clip, @selector(displayName)) ?: @"") : @"";
+            if (![oldName isEqualToString:newName]) {
+                NSString *failure = SpliceKit_renameModelObject(clip, newName, @"Rename Clip");
+                if (failure) { result = @{@"error": [@"Rename failed: " stringByAppendingString:failure]}; return; }
+            }
+            NSString *now = ((id (*)(id, SEL))objc_msgSend)(clip, @selector(displayName)) ?: @"";
+            result = @{@"status": @"ok", @"handle": handle, @"oldName": oldName, @"name": now,
+                       @"changed": @((BOOL)![oldName isEqualToString:now])};
+        } @catch (NSException *e) {
+            result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
+        }
+    });
     return result;
 }
 

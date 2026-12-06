@@ -379,6 +379,8 @@ NSDictionary *SpliceKit_handleSelectClipAtPlayheadLane(NSDictionary *params);
 #pragma mark - Defined in SpliceKitServerCapture.m
 
 NSDictionary *SpliceKit_handleCaptureViewer(NSDictionary *params);
+// Records which frame each Viewer last drew (SpliceKitServerCapture.m); installed once.
+BOOL SpliceKit_observeViewerDraws(void);
 NSDictionary *SpliceKit_handleCaptureTimeline(NSDictionary *params);
 NSDictionary *SpliceKit_handleCaptureInspector(NSDictionary *params);
 // One frame of `sequence` at `time` (its own time, as clip ranges are), composited by

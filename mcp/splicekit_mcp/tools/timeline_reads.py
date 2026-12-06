@@ -1,4 +1,4 @@
-"""Tools: seek, timeline contents, markers, selection, range, batch export, verify."""
+"""Tools: seek, timeline contents, markers, selection, range, batch export, range export, verify."""
 
 import time
 
@@ -388,7 +388,117 @@ def batch_export(scope: str = "all", folder: str = "") -> str:
         start = c.get("startTime", {}).get("seconds", 0)
         end = c.get("endTime", {}).get("seconds", 0)
         lines.append(f"  [{c.get('status', '?')}] {c.get('name', '?')} ({start:.2f}s - {end:.2f}s)")
+    if r.get("jobId"):
+        lines.append(f"Job: {r['jobId']} -- export_status(\"{r['jobId']}\") follows it")
     return "\n".join(lines)
+
+
+def _format_export_status(r):
+    lines = [f"Export {r.get('jobId', '?')}: {r.get('state', '?')}"
+             f" ({r.get('percentDone', 0):.0f}%)"]
+    if "start" in r:
+        lines[0] += f", timeline {r['start']:.3f}s - {r['end']:.3f}s"
+    for f in r.get("files", []):
+        line = f"  {f.get('path')}"
+        if not f.get("exists"):
+            line += " (not written yet)"
+        else:
+            line += f" ({f.get('bytes', 0)} bytes"
+            if "durationSeconds" in f:
+                line += f", {f['durationSeconds']:.3f}s"
+            line += ")"
+        lines.append(line)
+    for e in r.get("errors", []):
+        lines.append(f"  ERROR: {e}")
+    return "\n".join(lines)
+
+
+def _wait_for_export(job_id, wait_seconds):
+    """Poll timeline.exportStatus until the job ends or wait_seconds pass."""
+    deadline = time.monotonic() + max(0.0, min(float(wait_seconds), 3600.0))
+    delay = 0.5
+    while True:
+        r = bridge.call("timeline.exportStatus", jobId=job_id)
+        if _err(r):
+            return r
+        if r.get("state") in ("done", "failed", "cancelled") or time.monotonic() >= deadline:
+            return r
+        time.sleep(min(delay, max(0.05, deadline - time.monotonic())))
+        delay = min(delay * 1.5, 3.0)
+
+
+@splicekit_tool("export_range", LOCAL_IDEMPOTENT, title="Export a Timeline Range")
+def export_range(start_seconds: float, end_seconds: float, kind: str = "audio",
+                 path: str = "", wait_seconds: float = 120) -> str:
+    """Render a range of the open timeline to a file, the way File > Share > Export File does,
+    with no window: what the timeline actually plays there, with every effect, title,
+    volume change and mix applied. Use it to listen to or look at your own edit.
+
+    kind="audio" writes a WAV (48 kHz stereo mix), kind="video" an H.264 movie with AAC
+    audio at the project's size, kind="both" one of each. The range is snapped to frames.
+    The playhead is put back afterwards; any marked range is cleared. Your Share
+    destinations are not changed, and no file is opened when it is done.
+
+    Args:
+        start_seconds: Range start on the timeline, in seconds.
+        end_seconds: Range end on the timeline, in seconds.
+        kind: "audio", "video" or "both".
+        path: A folder (ends in "/" or exists), or a file path whose extension is replaced
+            by the format's own. Empty: a "SpliceKit Exports" folder in the temporary
+            directory. An existing file is never overwritten ("name 2" instead).
+        wait_seconds: How long to wait for Final Cut Pro to finish (0 = return at once with
+            the job id; follow it with export_status).
+    """
+    kind = (kind or "audio").strip().lower()
+    if kind not in ("audio", "video", "both"):
+        return 'Error: kind must be "audio", "video" or "both".'
+    r = bridge.call("timeline.exportRange", start=float(start_seconds), end=float(end_seconds),
+                    kind=kind, path=path or "")
+    if _err(r):
+        return f"Error: {r.get('error', r)}"
+    if not r.get("jobId"):
+        return f"Error: Final Cut Pro queued no export: {_fmt(r)}"
+    head = []
+    for e in r.get("errors", []):
+        head.append(f"WARNING: {e}")
+    if wait_seconds and wait_seconds > 0:
+        s = _wait_for_export(r["jobId"], wait_seconds)
+        if _err(s):
+            return f"Error: {s.get('error', s)}"
+        text = _format_export_status(s)
+        if s.get("state") in ("queued", "running"):
+            text += f"\nStill {s['state']} after {wait_seconds:g}s: export_status(\"{r['jobId']}\") follows it."
+        return "\n".join(head + [text])
+    files = "\n".join(f"  {f}" for f in r.get("files", []))
+    return "\n".join(head + [f"Export {r['jobId']} queued ({r.get('start', 0):.3f}s - "
+                              f"{r.get('end', 0):.3f}s):", files,
+                              f"export_status(\"{r['jobId']}\") follows it."])
+
+
+@splicekit_tool("export_status", READ, title="Export Status")
+def export_status(job_id: str = "", wait_seconds: float = 0) -> str:
+    """Progress and result of an export_range or batch_export job: state (queued, running,
+    done, failed, cancelled), percent done, each file with its size and duration, and Final
+    Cut Pro's error if it failed. With no job_id, the last 20 exports since Final Cut Pro
+    started, newest first.
+
+    Args:
+        job_id: The job id export_range or batch_export returned (e.g. "export-3").
+        wait_seconds: Wait up to this long for the job to end (0 = report now).
+    """
+    if not job_id:
+        r = bridge.call("timeline.exportStatus")
+        if _err(r):
+            return f"Error: {r.get('error', r)}"
+        jobs = r.get("jobs", [])
+        if not jobs:
+            return "No exports since Final Cut Pro started."
+        return "\n".join(_format_export_status(j) for j in jobs)
+    r = _wait_for_export(job_id, wait_seconds) if wait_seconds and wait_seconds > 0 \
+        else bridge.call("timeline.exportStatus", jobId=job_id)
+    if _err(r):
+        return f"Error: {r.get('error', r)}"
+    return _format_export_status(r)
 
 
 @splicekit_tool("verify_action", READ, title="Verify Timeline Action")

@@ -7,6 +7,8 @@
 #import "SpliceKit.h"
 #import "SpliceKitServerHandlers.h"
 #import "SpliceKitServerInternal.h"
+#import <os/lock.h>
+#import <QuartzCore/QuartzCore.h>
 
 // Final Cut Pro's main window: a PEWindow. [NSApp mainWindow] is nil while FCP is in
 // the background, or one of SpliceKit's own windows when that has focus, and the
@@ -138,6 +140,164 @@ static NSView *SpliceKit_findPlayerViewForCapture(NSWindow *mainWindow,
     }
     if (debugInfo) debugInfo[@"selectedViewer"] = @"largest";
     return largestPlayerView;
+}
+
+#pragma mark - Which frame the Viewer last drew
+
+// A Viewer screenshot taken straight after a seek used to show the frame the playhead had
+// left: the Viewer redraws a moment later (seconds, with Final Cut Pro in the background).
+// FCP calls -[FFPlayerVideoModule didDrawVideoAtTime:drawDestination:drawProperties:
+// isDisplaying:] each time a Viewer draws a frame, with that frame's time, so SpliceKit
+// records the last time each Viewer drew and viewer.capture waits until the Viewer has
+// drawn the frame at the playhead. Recorded in a few fixed slots (no allocation per frame:
+// this runs for every frame during playback).
+
+typedef struct {
+    void *module;          // the FFPlayerVideoModule, not retained; compared only
+    double frameSeconds;   // the time of the frame it drew
+    double drawnAt;        // CACurrentMediaTime() when it drew
+    uint64_t draws;        // how many draws so far
+} SpliceKitViewerDraw;
+
+enum { kSpliceKitViewerDrawSlots = 8 };
+static SpliceKitViewerDraw sViewerDraws[kSpliceKitViewerDrawSlots];
+static os_unfair_lock sViewerDrawLock = OS_UNFAIR_LOCK_INIT;
+static BOOL (*sOrigViewerDidDraw)(id, SEL, CMTime, void *, id, BOOL);
+static BOOL sViewerDrawObserved = NO;
+
+static BOOL SpliceKit_viewerDidDraw(id self, SEL _cmd, CMTime time, void *destination,
+                                    id properties, BOOL isDisplaying) {
+    BOOL drew = sOrigViewerDidDraw ? sOrigViewerDidDraw(self, _cmd, time, destination, properties, isDisplaying) : NO;
+    if (CMTIME_IS_NUMERIC(time)) {
+        double seconds = CMTimeGetSeconds(time), now = CACurrentMediaTime();
+        os_unfair_lock_lock(&sViewerDrawLock);
+        int slot = -1, oldest = 0;
+        for (int i = 0; i < kSpliceKitViewerDrawSlots; i++) {
+            if (sViewerDraws[i].module == (__bridge void *)self) { slot = i; break; }
+            if (sViewerDraws[i].drawnAt < sViewerDraws[oldest].drawnAt) oldest = i;
+        }
+        if (slot < 0) { slot = oldest; sViewerDraws[slot] = (SpliceKitViewerDraw){0}; }
+        sViewerDraws[slot].module = (__bridge void *)self;
+        sViewerDraws[slot].frameSeconds = seconds;
+        sViewerDraws[slot].drawnAt = now;
+        sViewerDraws[slot].draws++;
+        os_unfair_lock_unlock(&sViewerDrawLock);
+    }
+    return drew;
+}
+
+// Installs the recorder once; NO when this Final Cut Pro has no such method (then
+// viewer.capture says it could not confirm the frame).
+BOOL SpliceKit_observeViewerDraws(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = objc_getClass("FFPlayerVideoModule");
+        SEL sel = NSSelectorFromString(@"didDrawVideoAtTime:drawDestination:drawProperties:isDisplaying:");
+        Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+        // The signature this hook is written for: BOOL (CMTime, pointer, id, BOOL).
+        const char *types = m ? method_getTypeEncoding(m) : NULL;
+        if (!types || types[0] != 'B' || !strstr(types, "{?=qiIq}") || !strstr(types, "^{FFOSCDrawDestination")) {
+            SpliceKit_log(@"[Capture] Viewer draw observer not installed: %s",
+                          types ? types : "no -[FFPlayerVideoModule didDrawVideoAtTime:...]");
+            return;
+        }
+        IMP original = SpliceKit_swizzleMethod(cls, sel, (IMP)SpliceKit_viewerDidDraw);
+        if (original) {
+            sOrigViewerDidDraw = (BOOL (*)(id, SEL, CMTime, void *, id, BOOL))original;
+            sViewerDrawObserved = YES;
+        }
+    });
+    return sViewerDrawObserved;
+}
+
+static BOOL SpliceKit_lastViewerDraw(void *module, SpliceKitViewerDraw *out) {
+    BOOL found = NO;
+    os_unfair_lock_lock(&sViewerDrawLock);
+    for (int i = 0; i < kSpliceKitViewerDrawSlots; i++) {
+        if (module && sViewerDraws[i].module == module) { *out = sViewerDraws[i]; found = YES; break; }
+    }
+    os_unfair_lock_unlock(&sViewerDrawLock);
+    return found;
+}
+
+// Off the main thread: wait until the Viewer viewer.capture will picture has drawn the
+// frame at the playhead, for at most `timeout` seconds. Returns what it found, for the
+// answer: frameConfirmed, viewerFrameSeconds, playheadSeconds, frameWaitSeconds, and
+// frameNote when the frame could not be confirmed.
+static NSDictionary *SpliceKit_waitForViewerFrame(NSString *requestedViewer, double timeout) {
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    if (!SpliceKit_observeViewerDraws()) {
+        info[@"frameConfirmed"] = @NO;
+        info[@"frameNote"] = @"this Final Cut Pro does not report Viewer draws; the frame was not checked";
+        return info;
+    }
+    __block void *module = NULL;
+    __block double playhead = NAN, frameDuration = 1.0 / 30.0;
+    __block BOOL playing = NO;
+    void (^readState)(void) = ^{
+        NSView *view = SpliceKit_findPlayerViewForCapture(SpliceKit_captureMainWindow(), requestedViewer, nil);
+        SEL moduleSel = NSSelectorFromString(@"playerVideoModule");
+        id videoModule = [view respondsToSelector:moduleSel] ? ((id (*)(id, SEL))objc_msgSend)(view, moduleSel) : nil;
+        module = (__bridge void *)videoModule;
+        NSDictionary *position = SpliceKit_handlePlaybackGetPosition(@{});
+        if ([position[@"seconds"] isKindOfClass:[NSNumber class]]) playhead = [position[@"seconds"] doubleValue];
+        NSDictionary *fd = [position[@"frameDuration"] isKindOfClass:[NSDictionary class]] ? position[@"frameDuration"] : nil;
+        if ([fd[@"seconds"] doubleValue] > 0) frameDuration = [fd[@"seconds"] doubleValue];
+        playing = [position[@"isPlaying"] boolValue];
+    };
+    SpliceKit_executeOnMainThread(readState);
+    if (!module || isnan(playhead)) {
+        info[@"frameConfirmed"] = @NO;
+        info[@"frameNote"] = @"no Viewer or playhead to check the frame against";
+        return info;
+    }
+    info[@"playheadSeconds"] = @(playhead);
+    if (playing) {
+        info[@"frameConfirmed"] = @NO;
+        info[@"frameNote"] = @"playing: the picture is whatever frame was on screen at the capture";
+        return info;
+    }
+
+    double tolerance = MAX(frameDuration * 0.5, 0.001);
+    double start = CACurrentMediaTime();
+    BOOL nudged = NO;
+    SpliceKitViewerDraw draw = {0};
+    while (YES) {
+        BOOL have = SpliceKit_lastViewerDraw(module, &draw);
+        if (have && fabs(draw.frameSeconds - playhead) <= tolerance) {
+            // Drawn. Give the window server a moment to composite it (two display frames)
+            // when the draw is that recent.
+            double sinceDraw = CACurrentMediaTime() - draw.drawnAt;
+            if (sinceDraw < 0.05) [NSThread sleepForTimeInterval:0.05 - sinceDraw];
+            info[@"frameConfirmed"] = @YES;
+            info[@"viewerFrameSeconds"] = @(draw.frameSeconds);
+            break;
+        }
+        double waited = CACurrentMediaTime() - start;
+        if (waited >= timeout) {
+            info[@"frameConfirmed"] = @NO;
+            if (have) info[@"viewerFrameSeconds"] = @(draw.frameSeconds);
+            info[@"frameNote"] = have
+                ? [NSString stringWithFormat:@"after %.1f s the Viewer still showed the frame at %.3f s, not the "
+                   @"playhead's %.3f s: this picture is probably stale. Retry with a longer wait_seconds.",
+                   waited, draw.frameSeconds, playhead]
+                : [NSString stringWithFormat:@"the Viewer drew no frame in %.1f s, so the frame could not be "
+                   @"confirmed (is the Viewer on screen?)", waited];
+            break;
+        }
+        // Nothing has asked the Viewer to draw the playhead's frame yet (a Viewer that was
+        // idle when SpliceKit started recording): seeking to where the playhead already is
+        // makes it draw, and changes nothing.
+        if (!nudged && waited >= 0.4) {
+            nudged = YES;
+            info[@"redrawRequested"] = @YES;
+            NSDictionary *seekParams = @{@"seconds": @(playhead)};
+            SpliceKit_executeOnMainThread(^{ SpliceKit_handlePlaybackSeek(seekParams); });
+        }
+        [NSThread sleepForTimeInterval:0.03];
+    }
+    info[@"frameWaitSeconds"] = @(round((CACurrentMediaTime() - start) * 1000) / 1000);
+    return info;
 }
 
 // Is the captured Viewer content one flat colour? Downsample to 32×32, take the centre pixel
@@ -397,6 +557,18 @@ NSDictionary *SpliceKit_handleCaptureViewer(NSDictionary *params) {
     NSString *outputPath = params[@"path"] ?: @"/tmp/splicekit_viewer.png";
     NSString *requestedViewer = params[@"viewer"] ?: params[@"which"];
 
+    // Wait for the Viewer to draw the playhead's frame first (bridge calls only: on the
+    // main thread the wait would hold up the very draw it waits for; capture_clip_frame's
+    // Viewer path, which runs there, checks its frames its own way).
+    NSDictionary *frameWait = nil;
+    id waitParam = params[@"waitForFrame"];
+    BOOL waitForFrame = [waitParam respondsToSelector:@selector(boolValue)] ? [waitParam boolValue] : YES;
+    if (waitForFrame && ![NSThread isMainThread]) {
+        double timeout = [params[@"waitSeconds"] respondsToSelector:@selector(doubleValue)]
+            ? [params[@"waitSeconds"] doubleValue] : 5.0;
+        frameWait = SpliceKit_waitForViewerFrame(requestedViewer, MIN(MAX(timeout, 0.1), 15.0));
+    }
+
     __block NSDictionary *result = nil;
 
     SpliceKit_executeOnMainThread(^{
@@ -490,6 +662,7 @@ NSDictionary *SpliceKit_handleCaptureViewer(NSDictionary *params) {
             } mutableCopy];
             SpliceKit_captureAnnotateFlat(r, flat, flatRGB);
             SpliceKit_captureAnnotateSpace(r, mainWindow, @"Viewer");
+            if (frameWait) [r addEntriesFromDictionary:frameWait];
             result = r;
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};

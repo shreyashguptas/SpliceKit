@@ -206,6 +206,49 @@ NSDictionary *SpliceKit_handleFCPXMLImport(NSDictionary *params) {
                                 : @"Failed to open file"};
 }
 
+#pragma mark - What the importer warned about
+
+// One readable line for an importer warning or error: FCP's message, plus the reason and
+// the underlying error when it gives them (the underlying error usually names the file).
+static NSString *SpliceKit_describeImportProblem(id problem) {
+    if ([problem isKindOfClass:[NSString class]]) return problem;
+    if (![problem isKindOfClass:[NSError class]]) return [problem description];
+    NSError *error = problem;
+    NSMutableArray *parts = [NSMutableArray array];
+    if (error.localizedDescription.length) [parts addObject:error.localizedDescription];
+    if (error.localizedFailureReason.length && ![parts containsObject:error.localizedFailureReason]) {
+        [parts addObject:error.localizedFailureReason];
+    }
+    NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+    if ([underlying isKindOfClass:[NSError class]] && underlying.localizedDescription.length &&
+        ![parts containsObject:underlying.localizedDescription]) {
+        [parts addObject:underlying.localizedDescription];
+    }
+    for (NSString *key in @[NSFilePathErrorKey, NSURLErrorKey]) {
+        id where = error.userInfo[key];
+        if (where) [parts addObject:[where description]];
+    }
+    return [parts componentsJoinedByString:@" — "];
+}
+
+// The warnings -[FFXMLTranslationTask warnings] collected during an import, as strings
+// (at most 50). Main thread.
+static NSArray<NSString *> *SpliceKit_fcpxmlImportWarnings(id task) {
+    SEL warningsSel = NSSelectorFromString(@"warnings");
+    if (!task || ![task respondsToSelector:warningsSel]) return @[];
+    id warnings = nil;
+    @try { warnings = ((id (*)(id, SEL))objc_msgSend)(task, warningsSel); } @catch (__unused NSException *e) {}
+    if ([warnings isKindOfClass:[NSSet class]] || [warnings isKindOfClass:[NSOrderedSet class]]) warnings = [warnings allObjects];
+    if (![warnings isKindOfClass:[NSArray class]]) return @[];
+    NSMutableArray *out = [NSMutableArray array];
+    for (id w in (NSArray *)warnings) {
+        NSString *line = SpliceKit_describeImportProblem(w);
+        if (line.length && ![out containsObject:line]) [out addObject:line];
+        if (out.count >= 50) break;
+    }
+    return out;
+}
+
 #pragma mark - Final Cut Pro windows, read off the main thread
 //
 // CGWindowListCopyWindowInfo is thread-safe and needs nothing from FCP's main
@@ -637,6 +680,11 @@ NSDictionary *SpliceKit_handlePasteboardImportXML(NSDictionary *params) {
             NSMutableDictionary *info = [NSMutableDictionary dictionary];
             info[@"status"] = @"ok";
             info[@"importOK"] = @(importOK);
+            // What Final Cut Pro would have listed in its import warnings window: media it
+            // could not use, clips it left out, attributes it ignored. Without these an
+            // import that dropped clips read as a clean success.
+            NSArray *warnings = SpliceKit_fcpxmlImportWarnings(task);
+            if (warnings.count) info[@"warnings"] = warnings;
             if (importResults) {
                 info[@"hasResults"] = @YES;
                 info[@"resultClass"] = NSStringFromClass([importResults class]);
