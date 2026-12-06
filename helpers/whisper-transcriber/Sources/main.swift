@@ -389,13 +389,13 @@ Task {
             // (e.g. first 83s of a 4-min Tim Keller meditation, ~70% fewer words than
             // Parakeet). .none slides a 30s window across the whole file so nothing is
             // skipped. For a 4-min file this costs seconds of extra inference.
-            var options = DecodingOptions(
+            let options = DecodingOptions(
                 verbose: false,
                 task: .transcribe,
                 language: nil,
                 temperature: 0.0,
                 wordTimestamps: true,
-                chunkingStrategy: .none
+                chunkingStrategy: ChunkingStrategy.none
             )
             do {
                 let results = try await whisper.transcribe(audioPath: entry.file, decodeOptions: options)

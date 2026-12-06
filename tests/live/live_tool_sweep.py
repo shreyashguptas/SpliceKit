@@ -170,6 +170,41 @@ def modal(cleanup=None, **args) -> Case:
     return Case(args=args, kind="modal", cleanup=cleanup or [])
 
 
+def write_beat_track(path: Path, bpm: float = 120.0, bars: int = 32, rate: int = 44100) -> Path:
+    """A drum loop with an exact beat: kick on 1 and 3, snare on 2 and 4, eighth-note hats;
+    the second half (the "chorus") is louder and adds a bass note on every beat. The song
+    tools need music with a beat, which the QA project's own audio does not have."""
+    import math, random, struct, wave
+    beat = 60.0 / bpm
+    total = int(bars * 4 * beat * rate)
+    samples = [0.0] * total
+    noise = random.Random(7)
+
+    def hit(start, length, fn):
+        s0 = int(start * rate)
+        for k in range(min(int(length * rate), total - s0)):
+            samples[s0 + k] += fn(k / rate)
+
+    for n in range(bars * 4):
+        t = n * beat
+        loud = 1.0 if n < bars * 2 else 1.6
+        if n % 2 == 0:
+            hit(t, 0.25, lambda x: 0.5 * loud * math.sin(2 * math.pi * (55 + 90 * math.exp(-x * 30)) * x) * math.exp(-x * 12))
+        else:
+            hit(t, 0.18, lambda x: 0.3 * loud * noise.uniform(-1, 1) * math.exp(-x * 20))
+        for half in (0.0, 0.5):
+            hit(t + half * beat, 0.05, lambda x: 0.08 * loud * noise.uniform(-1, 1) * math.exp(-x * 80))
+        if n >= bars * 2:
+            hit(t, beat * 0.9, lambda x: 0.15 * math.sin(2 * math.pi * 82.4 * x) * math.exp(-x * 3))
+    peak = max(1e-9, max(abs(v) for v in samples))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<h", int(v / peak * 0.8 * 32767)) for v in samples))
+    return path
+
+
 def skip(reason: str, **args) -> Case:
     return Case(args=args, kind="skip", reason=reason)
 
@@ -182,6 +217,8 @@ def skip(reason: str, **args) -> Case:
 #   $AUDIO_CLIP       a clip with audio, primary storyline first
 #   $EFFECT_STACK     effect-stack handle of the selected clip
 #   $MEDIA_FILE       absolute path of a source media file used on the timeline
+#   $BEAT_FILE        a drum loop made for the run (120 BPM, 4/4, a verse and a louder
+#                     chorus), so the beat and song-structure tools always have a beat
 #   $TMP              a scratch directory that the sweep removes afterwards
 #   $PROBE_MEDIA      a small media file made for the run, safe to import and remove
 #   $PROBE_NAME       the name that file lands under in the browser
@@ -565,22 +602,22 @@ CASES.update({
     # ---------------------------------------------------------------- beats / music
     # Answers on any timeline: the songs with a beat map, or that there is none.
     "get_beat_grid": read(expect=r"beat map"),
-    "detect_beats": Case(args={"file_path": "$AUDIO_FILE", "limit": 8},
+    "detect_beats": Case(args={"file_path": "$BEAT_FILE", "limit": 8},
                          kind="read", timeout=180),
     # Reads a file on disk with the loudness helper; no bridge call.
     "measure_loudness": Case(args={"path": "$AUDIO_FILE"}, kind="read", timeout=180),
-    "analyze_song_structure": Case(args={"file_path": "$AUDIO_FILE"},
+    "analyze_song_structure": Case(args={"file_path": "$BEAT_FILE"},
                                    kind="read", timeout=180),
     # It shows the Sections bar over the timeline; leaving it up made every later
     # capture in the session pick that strip.
-    "song_structure_sections": Case(args={"file_path": "$AUDIO_FILE"},
+    "song_structure_sections": Case(args={"file_path": "$BEAT_FILE"},
                                     kind="read", timeout=180,
                                     cleanup=[("sections_hide", {})]),
-    "beat_sync_blade": Case(args={"file_path": "$AUDIO_FILE", "dry_run": True},
+    "beat_sync_blade": Case(args={"file_path": "$BEAT_FILE", "dry_run": True},
                             kind="read", timeout=180),
     # toggle_structure_blocks does the removal here, which is the only way its real
     # path gets run: on its own it can only ever meet a timeline with no blocks on it.
-    "song_structure_blocks": Case(args={"file_path": "$AUDIO_FILE"}, kind="write",
+    "song_structure_blocks": Case(args={"file_path": "$BEAT_FILE"}, kind="write",
                                   timeout=180,
                                   cleanup=[("toggle_structure_blocks", {}),
                                            ("remove_structure_blocks", {}),
@@ -1011,6 +1048,7 @@ class Sweep:
         self.placeholders["$MIXER_STACK"] = es.group(1) if es else ""
 
         self.placeholders["$TMP"] = str(self.tmp)
+        self.placeholders["$BEAT_FILE"] = str(write_beat_track(self.tmp / "sweep-beat-120bpm.wav"))
 
         # -- what the import tools import ---------------------------------
         # Every name below carries a token unique to this run.
