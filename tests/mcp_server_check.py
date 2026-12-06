@@ -213,6 +213,15 @@ class FakeBridge(threading.Thread):
             return r
         if method == "timeline.captureClipFrame":
             r = capture_clip_frame_response({"handle": p.get("handle", "obj_1"), **p})
+            if p.get("path") and isinstance(r, dict):
+                # Like the ObjC handler: the frame is written as a PNG where asked
+                # (analyze_frame reads it back), kept inside this check's work folder.
+                target = self.workdir / Path(str(p["path"])).name
+                try:
+                    target.write_bytes(tiny_png())
+                    r["path"] = str(target)
+                except OSError:
+                    pass
             if isinstance(r, dict):
                 r.setdefault("capture", {})
                 if isinstance(r["capture"], dict):

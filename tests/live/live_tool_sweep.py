@@ -222,6 +222,8 @@ CASES: dict[str, Case] = {
     "get_title_text": read(),
     "get_audio_levels": Case(args={"handle": "$CONNECTED_CLIP", "include_image": False},
                              kind="read", timeout=120),
+    "check_timeline": read(expect=r"check_timeline: ", timeout=120),
+    "analyze_frame": Case(args={"handle": "$SPINE_CLIP"}, kind="read", expect=r"Luma \(Rec\.709"),
     "verify_action": read(description="live sweep"),
     "get_viewer_zoom": read(),
     "get_bridge_options": read(),

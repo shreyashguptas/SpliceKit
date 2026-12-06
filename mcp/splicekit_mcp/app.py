@@ -28,6 +28,10 @@ frames come back inline as image content.
 READ the timeline: get_timeline_clips, get_clip_info(handle) (what is IN a clip: source file,
   effects, title text, markers, transcript words, a frame image), list_markers, get_selected_clips,
   get_playhead_position, get_clip_effects, get_inspector_properties, analyze_timeline.
+CHECK the edit after each pass, before reporting it done: check_timeline() (or start_seconds /
+  end_seconds) finds flash frames, gaps, disabled clips, missing media files, words cut by an edit
+  point (with a ready transcript) and straight audio cuts, from the timeline data (no rendering),
+  each with timecode, handles and the SpliceKit tool that fixes it. Read-only.
 HEAR it: get_audio_levels(handle) (its primary-storyline neighbours come along, summary only, so
   the cuts on both sides are compared), get_audio_levels(start_seconds, end_seconds), or no
   arguments for every clip with audio (first 100): SpliceKit's measurement of each clip's source
@@ -50,7 +54,9 @@ SEE it: capture_clip_frame(handle, frame_time) to see the edit: one frame drawn 
   FCP is in the background or on another desktop Space. capture_timeline, capture_viewer,
   capture_inspector are screenshots of FCP's window; on another desktop Space FCP does not redraw,
   so they can be old (offSpace:true and a WARNING). A one-colour image comes back with flat:true
-  and a WARNING.
+  and a WARNING. analyze_frame(handle or time_seconds) reads that rendered frame as scopes, in
+  numbers: luma histogram, mean / median, % highlights clipped and blacks crushed, average RGB and
+  its cast, saturation, the share on the skin-tone line, and a plain reading. Read-only.
 SOURCE CLIPS (browser -> timeline): browser_list_clips() then
   add_clip_to_timeline(handle, edit="insert"|"connect"|"append", start_seconds, end_seconds,
   at_seconds, backtimed, dry_run): a range of a source clip (seconds from its first frame)

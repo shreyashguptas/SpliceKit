@@ -27,6 +27,7 @@ from . import edit  # noqa: F401
 from . import clip_info  # noqa: F401
 from . import audio_levels  # noqa: F401
 from . import loudness  # noqa: F401
+from . import review  # noqa: F401
 from . import capture  # noqa: F401
 from . import interchange  # noqa: F401
 from . import dev  # noqa: F401

@@ -217,6 +217,42 @@ answers the same flag) has no single one, so `get_clip_info` reports no source f
 (`capture_clip_frame` renders it as the project shows it) and `get_timeline_clips` marks it [reference clip].
 `kind`, handles and `timings` are SpliceKit bookkeeping, not FCP terms.
 
+### Check the edit for mistakes
+```
+check_timeline()                                   # the whole timeline: one summary line per kind, then each finding
+check_timeline(start_seconds=40, end_seconds=70)   # only findings in that range
+check_timeline(min_clip_frames=2, format="json")   # every finding as JSON
+```
+Run it after each editing pass, before reporting the edit as done. Read-only, no rendering: it reads
+the timeline once (`timeline.getDetailedState`), the SpliceKit transcript once (`transcript.getState`,
+when it is ready) and, with `check_media` (default on), each media clip's source file
+(`timeline.getClipInfo` without a frame, at most 150 clips). It reports `flash_frame` (a clip or gap
+clip shorter than `min_clip_frames` frames, default 3, at the project's frame rate), `gap` (a gap clip
+on the primary storyline, and whether the timeline starts or ends with one; a gap covered by connected
+video is only a note), `disabled_clip` (Clip > Disable), `missing_media` (the source file is not on
+disk), `clipped_word` (a primary-storyline cut inside a word, 20 ms tolerance, and a word whose start
+a cut removed) and `hard_audio_cut` (info: a straight cut between two clips with audio and no
+transition). Each finding has a severity (error / warning / info), timeline seconds and timecode
+(non-drop-frame from the timeline's start), the clips' handles and names, and a fix naming the tool
+(`trim_clip`, `select_clips` + `timeline_destructive_action("delete")`, `get_audio_levels`...).
+The transcript cuts a word whose end an edit removed at the edit point, so a lost word ending cannot
+be seen from it: listen, or read the outgoing clip's end with `get_audio_levels`.
+
+### Read a frame as scopes
+```
+analyze_frame("obj_12")                    # the clip's midpoint, as FCP's renderer draws it
+analyze_frame("obj_12", time_seconds=14.5) # a time inside the clip
+analyze_frame(time_seconds=14.5)           # the primary-storyline clip at that time
+analyze_frame(format="json")               # the frame at the playhead, the numbers as JSON
+```
+Scopes as numbers for one frame of the edit, drawn by Final Cut Pro's renderer (the
+`capture_clip_frame` path: effects, titles and B-roll over the clip included; no playhead move) and
+measured by SpliceKit: Rec.709 luma (mean, median, a 10-bucket histogram, % clipped at >= 0.98 and
+crushed at <= 0.02), average R, G, B and the R-G / B-G balance (a cast indicator), mean HSV
+saturation, and the share of coloured pixels within ±10° of the vectorscope's skin-tone line (123°
+in YUV), with a plain reading ("bright, 4.2% highlights clipped, slight blue cast"). Read-only.
+Raw RPC: `timeline.captureClipFrame` (source "render"), which writes the PNG the tool decodes.
+
 ### Hear the audio of the clips
 ```
 get_audio_levels("obj_12")                        # one clip (+ its primary-storyline neighbours, summary only, for the cuts)
