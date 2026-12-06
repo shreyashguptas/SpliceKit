@@ -311,6 +311,57 @@ static void CheckFilePanelLine(void) {
           !Has(line, @"(none)"), "a file panel's line says only cancel works: %s", line.UTF8String);
 }
 
+// With no app-modal window, a sheet on a sheet is the one waiting for an answer, so it
+// is dialog 0; an FCP tool panel (the Keyword Editor) is not a pop-up at all.
+static void CheckSheetChainAndToolPanels(void) {
+    NSWindow *doc = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 700, 500)
+                                                styleMask:NSWindowStyleMaskTitled
+                                                  backing:NSBackingStoreBuffered defer:NO];
+    doc.title = @"Project";
+    [doc orderFront:nil];
+    NSWindow *outer = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                  styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered defer:NO];
+    outer.title = @"Export File";
+    NSWindow *inner = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 150)
+                                                  styleMask:NSWindowStyleMaskTitled
+                                                    backing:NSBackingStoreBuffered defer:NO];
+    inner.title = @"Save";
+    [doc beginSheet:outer completionHandler:nil];
+    [outer beginSheet:inner completionHandler:nil];
+    Class toolClass = objc_allocateClassPair([NSPanel class], "FFKeywordEditorTestPanel", 0);
+    if (toolClass) objc_registerClassPair(toolClass);
+    toolClass = NSClassFromString(@"FFKeywordEditorTestPanel");
+    NSPanel *tool = [[toolClass alloc] initWithContentRect:NSMakeRect(50, 50, 300, 200)
+                                                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                   backing:NSBackingStoreBuffered defer:NO];
+    tool.title = @"Keywords for Project";
+    [tool orderFront:nil];
+    for (int i = 0; i < 20 && !([outer isVisible] && [inner isVisible]); i++) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    if ([outer isVisible] && [inner isVisible] && [tool isVisible]) {
+        NSMutableArray *others = [NSMutableArray array];
+        NSArray *c = SpliceKitDialog_candidates(NO, others);
+        CHECK(c.count == 2 && c[0][@"window"] == inner && c[1][@"window"] == outer,
+              "the inner sheet is dialog 0, the outer one dialog 1 (got %lu)", (unsigned long)c.count);
+        if (c.count == 2) {
+            CHECK([c[0][@"parentWindow"] isEqualToString:@"Export File"] &&
+                  [c[1][@"parentWindow"] isEqualToString:@"Project"], "each sheet names its own parent");
+        }
+        BOOL toolListed = NO;
+        for (NSDictionary *o in others) if ([o[@"title"] isEqualToString:@"Keywords for Project"]) toolListed = YES;
+        CHECK(toolListed, "the tool panel is listed among the other windows");
+        for (NSDictionary *one in c) CHECK(one[@"window"] != tool, "the tool panel is not a pop-up");
+    } else {
+        printf("note: sheets did not come up here; sheet-chain check skipped\n");
+    }
+    [outer endSheet:inner];
+    [doc endSheet:outer];
+    [tool orderOut:nil];
+    [doc orderOut:nil];
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2 || strcmp(argv[1], "check") != 0) {
@@ -323,6 +374,7 @@ int main(int argc, const char *argv[]) {
         CheckDuplicateExactTitles();
         CheckSheetOnModalComesFirst();
         CheckFilePanelLine();
+        CheckSheetChainAndToolPanels();
         if (sFailures) {
             fprintf(stderr, "%d check(s) failed\n", sFailures);
             return 1;

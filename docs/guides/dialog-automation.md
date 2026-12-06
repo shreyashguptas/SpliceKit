@@ -35,11 +35,14 @@ SpliceKit provides six tools for reading and answering them:
 | `dismiss_dialog(action)` | Press the pop-up's Cancel (or its default) button |
 
 Every action tool also takes `dialog_index`, to act on a pop-up other than the front one.
-These tools work with all dialog types: modal windows, sheets, alerts, panels, progress
-dialogs, and share sheets. They all find pop-ups the same way, in the same order: the
+These tools work with every pop-up: modal windows (the Export panel), sheets and alerts. They all find pop-ups the same way, in the same order: the
 app-modal window first (a sheet on it before it: the Save sheet that Next… opens on the
 Export panel is the one waiting for an answer), then sheets (front window first, a sheet on
-a sheet after its parent), then other alert and dialog panels.
+a sheet before the sheet under it), then alerts that are neither.
+
+Only a window waiting for an answer is a pop-up. Final Cut Pro's tool windows (the Keyword
+Editor, the Background Tasks window, HUDs, the Viewer's on-screen controls) are not:
+`detect_dialog` lists them under `otherWindows`, and no dialog tool presses or closes them.
 
 **SpliceKit does not answer pop-ups for you.** Read the pop-up and choose. The only
 exceptions are FCP's "video properties not recognized" alert and the "Clips were trimmed to
@@ -62,7 +65,9 @@ While a modal window or sheet is up, Final Cut Pro waits in its modal loop. Then
 
   Running edits inside a modal loop crashed Final Cut Pro in its own undo handler, so this
   refusal stays.
-- **Every other call still answers, with one NOTE line on top** naming the pop-up:
+- **Every other call still answers, and names the pop-up**: a NOTE line on top of text, a
+  `"NOTE"` field first in a JSON answer (so it still parses), the note after the first
+  line of an error:
 
   ```
   NOTE: Final Cut Pro is showing a pop-up: "..." — buttons: Continue, Cancel. It waits for
@@ -85,8 +90,9 @@ detect_dialog(image=True)   # ...and a picture of each pop-up
 For each pop-up:
 
 - **index** — its `dialog_index` (0 = the front one)
-- **type** — modal, sheet, alert, panel, progress, share; **blocksEdits** for a modal
-  window or sheet
+- **type** — modal, sheet or alert; **blocksEdits** for a modal window or sheet
+- **otherWindows** (beside the list) — FCP's open tool windows (Keyword Editor, Background
+  Tasks, HUDs): named for context, never pressed or closed
 - **message / informativeText** — an alert's exact text (read from its `NSAlert`: an alert
   window's delegate is the alert), else the first label; **text** — all readable text
 - **buttons** — each with its **index** (the one `click_dialog_button(index=)` presses),
@@ -153,7 +159,11 @@ The answer reports what was pressed (`clicked`, `index`, `returnCode` for an ale
 
 Continue on an export alert closes the alert and changes nothing in the project: that is
 `dialogClosed: true, documentChanged: false`, a success. If the click opened another
-pop-up, the NOTE line at the top of the answer names it.
+pop-up, the answer's NOTE names it.
+
+If the button was not pressed after all, the click is an error with `pressed: false`: the
+pop-up had closed by the time the press came (answered at the Mac), or Final Cut Pro's main
+thread did not get to it within 2 s, and the press was called off. It never lands later.
 
 The button is pressed on Final Cut Pro's main thread just after the call has found it, not
 inside that call. A button whose action opens another modal window (New… opens a Save
@@ -205,7 +215,8 @@ dismiss_dialog(action="default")     # press its default button (usually OK/Shar
 ```
 
 `dismiss_dialog()` presses only a real Cancel (Escape, or titled Cancel). A pop-up with
-no Cancel button is left open and the error lists its buttons: choose one and press it with
+no Cancel button is left open (it is neither answered with its default button nor closed:
+closing a modal window leaves its modal session running) and the error lists its buttons: choose one and press it with
 `click_dialog_button`. ("Don't Save" is not a cancel: it discards changes.)
 
 ### What SpliceKit cannot answer
@@ -221,32 +232,28 @@ no Cancel button is left open and the error lists its buttons: choose one and pr
 
 ## Common Dialogs
 
-### New Project Dialog
+### New Project Sheet
+
+`create_project()` opens it and its answer shows the sheet (confirmed live on Final Cut Pro
+13.0): Project Name, In Event (a pop-up menu), Starting Timecode, and in the automatic
+mode "Set based on first video clip properties"; buttons Cancel, OK, Use Custom Settings.
 
 ```python
-# Trigger the dialog
 create_project()
-
-# Fill in project name
-fill_dialog_field(value="My Edit v2")
-
-# Set format
-select_dialog_popup(select="4K")
-
-# Confirm
-click_dialog_button(button="OK")
+fill_dialog_field(value="My Edit v2")              # Project Name: the first field
+select_dialog_popup(select="Interviews")           # In Event
+click_dialog_button(button="OK")                   # or dismiss_dialog(): nothing is created
 ```
 
-### Share/Export Dialog
+`create_event()` opens the New Event sheet the same way: Event Name, the Library pop-up
+menu and a "Create New Project" checkbox (`toggle_dialog_checkbox`).
+
+### Share/Export Panel
 
 ```python
-# Trigger export
-share_project("Export File")
-
-# Wait for dialog, then configure
-detect_dialog()
-select_dialog_popup(select="Apple ProRes 422")
-click_dialog_button(button="Share")
+share_project("Export File")       # the Export panel: a modal window
+detect_dialog()                    # its settings and buttons
+click_dialog_button(button="Next") # opens the Save sheet: only Cancel works from the bridge
 ```
 
 ### "Not Enough Media" Transition Warning
@@ -354,15 +361,12 @@ click_dialog_button(button="OK")
 # Start export
 share_project("Export File")
 
-# Handle the share dialog
+# The Export panel is a pop-up: read it, then press Next…
 detect_dialog()
-click_dialog_button(button="Share")
-
-# Monitor for progress dialog
-import time
-time.sleep(2)
-dialog = detect_dialog()
-# Wait for completion...
+click_dialog_button(button="Next")
+# Next… opens a Save sheet (dialog 0 now): a file panel, so only Cancel works from the
+# bridge; the user saves at the Mac. For an export with no panel, use batch_export.
+# The export's progress is in the Background Tasks window, listed under otherWindows.
 ```
 
 ### Safe Operation with Dialog Checking
@@ -373,27 +377,17 @@ For any operation that might trigger an unexpected dialog:
 # Perform an edit
 timeline_action("blade")
 
-# Check if any dialog appeared
+# A pop-up it opened is named in the NOTE of the answer and of every later call.
+# Read it, decide from its text and buttons, then press the button you chose:
 dialog = detect_dialog()
-if "no dialog" not in dialog.lower():
-    # Handle it
-    dismiss_dialog(action="default")
+click_dialog_button(index=1)        # the number detect_dialog gave that button
 ```
 
 ### Batch Operations with Dialog Handling
 
-```python
-# When batch-exporting, each clip may trigger a share dialog
-for i in range(clip_count):
-    # ... set range to clip boundaries ...
-    share_project("Export File")
-    
-    # Wait for dialog and confirm
-    detect_dialog()
-    click_dialog_button(button="Share")
-    
-    # Wait for export to complete before next clip
-```
+`batch_export(folder=...)` exports every clip with no Export panel. If FCP asks something
+on the way (the "background tasks that are not yet complete" alert), the call reports the
+pop-up; read it with `detect_dialog()` and answer it with `click_dialog_button`.
 
 ---
 

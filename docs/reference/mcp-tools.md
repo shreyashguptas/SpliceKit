@@ -923,8 +923,8 @@ frame as Final Cut Pro renders the edit, both inline.
 
 ### Dialog Automation
 While Final Cut Pro shows a modal window or sheet, a call that changes the project is refused
-with the pop-up's text and numbered buttons, and every other tool's answer starts with a
-`NOTE:` line naming it. Read it and choose: nothing is answered for you, except the "video
+with the pop-up's text and numbered buttons, and every other tool's answer names it in a
+`NOTE` (the first line of text, or a `"NOTE"` field first in a JSON answer). Read it and choose: nothing is answered for you, except the "video
 properties of this clip are not recognized" alert (dismissed at the start of every bridge
 request) and the transition "Clips were trimmed" alert during a SpliceKit transition call.
 ```
@@ -943,7 +943,10 @@ dismiss_dialog(action="default")     # press its default (Return) button
 ```
 `click_dialog_button` reports `dialogClosed` and, for a confirming button, `documentChanged`;
 the button is pressed just after the call finds it, so one that opens another window (New…,
-Next…) does not hold the call. A sheet on the modal window comes first (dialog 0).
+Next…) does not hold the call, and a press that cannot happen within 2 s is called off
+(`pressed: false`). The deepest sheet comes first (dialog 0). FCP's tool windows (Keyword
+Editor, Background Tasks, HUDs) are not pop-ups: `detect_dialog` lists them under
+`otherWindows` and no dialog tool touches them.
 Save/open file panels can be cancelled, not confirmed, and say so; macOS's own prompts
 (permissions, "quit unexpectedly") belong to other processes and are not visible to the bridge.
 

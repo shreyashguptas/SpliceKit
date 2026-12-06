@@ -205,9 +205,15 @@ static NSData *SpliceKit_captureWindowNumberPNG(CGWindowID number) {
     return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-static NSString *SpliceKit_dialogImagePath(NSUInteger index) {
+// The PNG for pop-up `index`. The window-server answer (main thread busy) uses its own
+// names: the main-thread read it gave up waiting for still runs later, and must not
+// overwrite the pictures that answer already returned.
+static NSString *SpliceKit_dialogImagePathNamed(NSString *prefix, NSUInteger index) {
     return [@"/tmp" stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"splicekit_dialog_%lu.png", (unsigned long)index]];
+            [NSString stringWithFormat:@"%@_%lu.png", prefix, (unsigned long)index]];
+}
+static NSString *SpliceKit_dialogImagePath(NSUInteger index) {
+    return SpliceKit_dialogImagePathNamed(@"splicekit_dialog", index);
 }
 
 static void SpliceKit_attachImage(NSMutableDictionary *d, NSData *png, NSString *how, NSString *path) {
@@ -239,8 +245,8 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
     __block NSDictionary *result = nil;
     BOOL answered = SpliceKit_executeOnMainThreadWithTimeout(^{
         @try {
-            NSMutableArray *overlays = [NSMutableArray array];
-            NSArray *candidates = SpliceKitDialog_candidates(NO, overlays);
+            NSMutableArray *others = [NSMutableArray array];
+            NSArray *candidates = SpliceKitDialog_candidates(NO, others);
             NSMutableArray *dialogs = [NSMutableArray array];
             NSUInteger blockingCount = 0;
             for (NSUInteger i = 0; i < candidates.count; i++) {
@@ -271,7 +277,9 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
                                     @"click_dialog_button(\"<title>\") presses one; dialog_index picks a pop-up "
                                     @"other than the front one (index 0). isDefault = Return, isCancel = Escape.";
             }
-            if (overlays.count > 0) r[@"overlays"] = overlays;
+            // Open tool windows (Keyword Editor, Background Tasks, overlays): named so a
+            // reader knows they are there, never answered or closed by the dialog tools.
+            if (others.count > 0) r[@"otherWindows"] = others;
             result = r;
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
@@ -299,7 +307,8 @@ NSDictionary *SpliceKit_handleDialogDetect(NSDictionary *params) {
                 if (wantImage && likelyDialogs.count < 6) {
                     NSData *png = SpliceKit_captureWindowNumberPNG((CGWindowID)[w[@"windowNumber"] unsignedIntValue]);
                     SpliceKit_attachImage(d, png, @"window server (CGWindowListCreateImage)",
-                                          SpliceKit_dialogImagePath(likelyDialogs.count));
+                                          SpliceKit_dialogImagePathNamed(@"splicekit_dialog_busy",
+                                                                         likelyDialogs.count));
                 }
                 [likelyDialogs addObject:d];
             }
@@ -338,20 +347,38 @@ static BOOL SpliceKit_dialogButtonIsCancelLike(NSButton *btn) {
 // whose action opens another modal window (New… opens a Save panel, Next… an export
 // panel) would otherwise run that window's whole modal loop inside the bridge's
 // main-thread call, which then never returns while the window is up.
-static void SpliceKit_dialogPressSoon(NSButton *target, BOOL callerOnMain) {
-    if (!target) return;
+// Returns a token the settle reads (did the press run?) and uses to call the press off
+// once it stops waiting, so a press never lands after the answer said it did not.
+static NSMutableDictionary *SpliceKit_dialogPressSoon(NSButton *target, BOOL callerOnMain) {
+    NSMutableDictionary *token = [@{@"pressed": @NO, @"cancelled": @NO, @"gone": @NO} mutableCopy];
+    if (!target) return token;
     // Called from the main thread itself (Lua, an in-process caller): nothing is waiting on
     // a main-thread hop, and the settle cannot watch from outside, so press it now.
-    if (callerOnMain) { [target performClick:nil]; return; }
+    if (callerOnMain) {
+        token[@"pressed"] = @YES;
+        [target performClick:nil];
+        return token;
+    }
+    NSWindow *window = [target window];   // on the main thread here
     CFRunLoopRef main = CFRunLoopGetMain();
     CFRunLoopPerformBlock(main, kCFRunLoopCommonModes, ^{
         @try {
+            // The pop-up may have gone meanwhile (answered at the Mac, or auto-dismissed).
+            // Pressing a button of an alert that is no longer up still runs NSAlert's
+            // handler, which can end whichever modal session is current.
+            BOOL stillUp = window && [window isVisible] && [target window] == window;
+            @synchronized (token) {
+                if ([token[@"cancelled"] boolValue]) return;
+                if (!stillUp) { token[@"gone"] = @YES; return; }
+                token[@"pressed"] = @YES;
+            }
             [target performClick:nil];
         } @catch (NSException *e) {
             SpliceKit_log(@"[Dialog] Pressing '%@' raised %@: %@", [target title], e.name, e.reason);
         }
     });
     CFRunLoopWakeUp(main);
+    return token;
 }
 
 // After a click: wait (at most 2 s) for the pop-up's window to close and, when
@@ -364,7 +391,8 @@ static void SpliceKit_dialogPressSoon(NSButton *target, BOOL callerOnMain) {
 // way) could never see an app-modal alert close: -[NSAlert runModal] only returns,
 // and orders its window out, once that block has returned.
 static void SpliceKit_dialogSettle(NSMutableDictionary *answer, NSInteger windowNumber,
-                                   NSDictionary *undoBefore, BOOL waitForUndo) {
+                                   NSDictionary *undoBefore, BOOL waitForUndo,
+                                   NSMutableDictionary *pressToken) {
     if (!answer || answer[@"error"]) return;
     // By window number, not by NSWindow: no window object crosses threads.
     BOOL (^isClosedNow)(void) = ^BOOL {
@@ -396,6 +424,23 @@ static void SpliceKit_dialogSettle(NSMutableDictionary *answer, NSInteger window
         if (closed && !closedAt) closedAt = [NSDate date];
         if (closedAt && [[NSDate date] timeIntervalSinceDate:closedAt] > 0.6) break;
         usleep(40000);
+    }
+    if (pressToken) {
+        BOOL pressed, gone;
+        @synchronized (pressToken) {
+            pressed = [pressToken[@"pressed"] boolValue];
+            gone = [pressToken[@"gone"] boolValue];
+            if (!pressed && !gone) pressToken[@"cancelled"] = @YES;   // too late: never press
+        }
+        if (!pressed) {
+            answer[@"pressed"] = @NO;
+            answer[@"error"] = gone
+                ? @"The pop-up closed before the button was pressed, so nothing was pressed. "
+                  @"detect_dialog() shows what is open now."
+                : @"Final Cut Pro's main thread did not get to the press within 2 s, so it was "
+                  @"called off and nothing was pressed. detect_dialog(), then try again.";
+            return;
+        }
     }
     answer[@"dialogClosed"] = @(closed);
     if (waitForUndo) answer[@"documentChanged"] = @(changed);
@@ -449,6 +494,7 @@ NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
     __block NSInteger clickedWindow = 0;
     __block NSDictionary *undoBefore = nil;
     __block BOOL waitForUndo = NO;
+    __block NSMutableDictionary *pressToken = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
             NSString *error = nil;
@@ -513,7 +559,7 @@ NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
 
             waitForUndo = [kind isEqualToString:@"button"] && !SpliceKit_dialogButtonIsCancelLike(target);
             undoBefore = waitForUndo ? SpliceKit_dialogUndoSettleSnapshot() : nil;
-            if ([kind isEqualToString:@"button"]) SpliceKit_dialogPressSoon(target, callerOnMain);
+            if ([kind isEqualToString:@"button"]) pressToken = SpliceKit_dialogPressSoon(target, callerOnMain);
             else [target performClick:nil];
 
             answer = [@{@"status": @"ok", @"clicked": [target title] ?: @"", @"kind": kind,
@@ -527,7 +573,8 @@ NSDictionary *SpliceKit_handleDialogClick(NSDictionary *params) {
     });
     if (failure) return failure;
     if (!answer) return @{@"error": @"Dialog click failed"};
-    if (clickedWindow) SpliceKit_dialogSettle(answer, clickedWindow, undoBefore, waitForUndo);
+    if (clickedWindow) SpliceKit_dialogSettle(answer, clickedWindow, undoBefore, waitForUndo, pressToken);
+    if (answer[@"error"]) return @{@"error": answer[@"error"], @"pressed": @NO};
     return answer;
 }
 
@@ -713,6 +760,7 @@ NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
     __block NSInteger clickedWindow = 0;
     __block NSDictionary *undoBefore = nil;
     __block BOOL waitForUndo = NO;
+    __block NSMutableDictionary *pressToken = nil;
     SpliceKit_executeOnMainThread(^{
         @try {
             NSString *error = nil;
@@ -748,15 +796,10 @@ NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
                     if ([buttonInfo[i][@"isCancel"] boolValue]) { target = buttons[i]; break; }
                 }
                 if (!target) {
-                    if (([dialogWindow styleMask] & NSWindowStyleMaskClosable) && ![dialogWindow isSheet]) {
-                        [dialogWindow performClose:nil];
-                        if (![dialogWindow isVisible]) {
-                            answer = [@{@"status": @"ok", @"action": @"close", @"dialog": label ?: @""} mutableCopy];
-                            return;
-                        }
-                    }
                     // Never fall back to the default button: it says yes to whatever the
-                    // pop-up asks, and nobody chose that.
+                    // pop-up asks, and nobody chose that. Nor to closing the window: a modal
+                    // window closed with -performClose: leaves its modal session running,
+                    // with nothing on screen to answer.
                     failure = @{@"error": [NSString stringWithFormat:
                         @"This pop-up has no Cancel button, so dismiss_dialog did not press anything: %@. "
                         @"Choose one and press it with click_dialog_button.",
@@ -788,7 +831,7 @@ NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
 
             waitForUndo = !SpliceKit_dialogButtonIsCancelLike(target);
             undoBefore = waitForUndo ? SpliceKit_dialogUndoSettleSnapshot() : nil;
-            SpliceKit_dialogPressSoon(target, callerOnMain);
+            pressToken = SpliceKit_dialogPressSoon(target, callerOnMain);
             answer = [@{@"status": @"ok", @"action": action, @"clicked": [target title] ?: @"",
                         @"dialog": label ?: @""} mutableCopy];
             NSUInteger idx = [buttons indexOfObjectIdenticalTo:target];
@@ -800,6 +843,7 @@ NSDictionary *SpliceKit_handleDialogDismiss(NSDictionary *params) {
     });
     if (failure) return failure;
     if (!answer) return @{@"error": @"Dismiss failed"};
-    if (clickedWindow) SpliceKit_dialogSettle(answer, clickedWindow, undoBefore, waitForUndo);
+    if (clickedWindow) SpliceKit_dialogSettle(answer, clickedWindow, undoBefore, waitForUndo, pressToken);
+    if (answer[@"error"]) return @{@"error": answer[@"error"], @"pressed": @NO};
     return answer;
 }

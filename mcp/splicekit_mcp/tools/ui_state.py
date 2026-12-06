@@ -84,7 +84,9 @@ def _dialog_headline(r: dict) -> str:
                 shown = text if len(text) <= 600 else text[:600] + " …"
                 lines.append("  text: " + shown.replace("\n", "\n        "))
         for t in d.get("tables") or []:
-            rows = [str(x) for x in (t.get("rows") or [])] if isinstance(t, dict) else []
+            # A table's rows are strings; an outline view's are {"text", "level"}.
+            rows = [("  " * int(x.get("level") or 0) + str(x.get("text") or "")) if isinstance(x, dict)
+                    else str(x) for x in (t.get("rows") or [])] if isinstance(t, dict) else []
             if rows:
                 more = f" (+{len(rows) - 12} more)" if len(rows) > 12 else ""
                 lines.append("  list: " + "; ".join(rows[:12]) + more)
@@ -119,8 +121,10 @@ def detect_dialog(view_tree: bool = False, image: bool = False):
     Read the pop-up and choose the answer yourself; then click_dialog_button. Nothing is
     answered for you (except FCP's "video properties not recognized" alert).
 
-    Non-modal overlay windows with nothing to answer (FFOSCOverlayWindow, the Viewer's
-    on-screen controls) are listed under `overlays`, not as dialogs. When Final Cut Pro's
+    Only windows waiting for an answer are pop-ups: the app-modal window, sheets and alerts.
+    Final Cut Pro's tool windows (the Keyword Editor, Background Tasks, HUDs, overlays such
+    as the Viewer's on-screen controls) are listed under `otherWindows`; no dialog tool
+    presses or closes them. When Final Cut Pro's
     main thread does not answer within 3 s (a long import's progress sheet), the answer
     comes from the window server instead: mainThreadBusy: true, titles and sizes only
     (image=True still pictures each window).
@@ -173,7 +177,9 @@ def click_dialog_button(button: str = "", index: int = -1, dialog_index: int = -
     The answer says what was pressed, whether the pop-up closed (dialogClosed) and, for
     a confirming button, whether the project changed (documentChanged). Continue on an
     export alert closes it without changing the project: that is a success. If another
-    pop-up opened, the NOTE at the top names it.
+    pop-up opened, the answer's NOTE names it. If the press could not happen (the pop-up
+    closed first, or FCP's main thread did not get to it within 2 s), the answer is an
+    error with pressed: false, and the press never happens later.
 
     Save/open file panels cannot be confirmed (Save/OK/Open) from the bridge;
     only Cancel is supported via click_dialog_button or dismiss_dialog(action=\"cancel\").

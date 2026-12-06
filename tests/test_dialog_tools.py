@@ -10,6 +10,7 @@
   cancel marked), and returns pictures with image=True.
 - The action tools pass dialog_index as dialogIndex, and only when it is given.
 """
+import json
 import os
 import sys
 import tempfile
@@ -36,6 +37,16 @@ DIALOG = {
         {"index": 1, "title": "Cancel", "isDefault": False, "isCancel": True, "enabled": True, "returnCode": 1001},
     ],
 }
+
+
+def note_of(text: str) -> str:
+    """The pop-up note in a tool's text: the "NOTE" field of a JSON answer, else the
+    first line."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text.splitlines()[0]
+    return value.get("NOTE", "") if isinstance(value, dict) else ""
 
 
 class LockedCallStub:
@@ -66,13 +77,15 @@ class PendingDialogNoteTests(unittest.TestCase):
     def test_read_tool_names_the_open_pop_up(self):
         self._stub(lambda m, p: {"seconds": 12.5, "pendingDialog": PENDING})
         text = self.module.get_playhead_position()
-        first = text.splitlines()[0]
+        answer = json.loads(text)   # still JSON: callers parse tool text
+        self.assertEqual(list(answer)[0], "NOTE")
+        first = answer["NOTE"]
         self.assertTrue(first.startswith("NOTE: Final Cut Pro is showing a pop-up"), first)
         self.assertIn("has background tasks that are not yet complete", first)
         self.assertIn("Stabilization", first)
         self.assertIn("buttons: Continue, Cancel", first)
         self.assertIn("detect_dialog()", first)
-        self.assertIn('"seconds": 12.5', text)
+        self.assertEqual(answer["seconds"], 12.5)
 
     def test_no_note_without_a_pop_up_and_none_carried_over(self):
         answers = iter([{"seconds": 1.0, "pendingDialog": PENDING}, {"seconds": 2.0}])
@@ -85,7 +98,7 @@ class PendingDialogNoteTests(unittest.TestCase):
     def test_note_built_from_fields_when_bridge_sent_no_text(self):
         pending = {k: v for k, v in PENDING.items() if k != "text"}
         self._stub(lambda m, p: {"ok": True, "pendingDialog": pending})
-        first = self.module.get_playhead_position().splitlines()[0]
+        first = note_of(self.module.get_playhead_position())
         self.assertIn(MESSAGE, first)
         self.assertIn("buttons: Continue, Cancel", first)
 
@@ -99,10 +112,22 @@ class PendingDialogNoteTests(unittest.TestCase):
                    "text": '"Save" — a save panel for "_stab test.mov": only cancelling it works from here '
                            "(dismiss_dialog()); saving or opening needs a person at the Mac"}
         self._stub(lambda m, p: {"ok": True, "pendingDialog": pending})
-        first = self.module.get_playhead_position().splitlines()[0]
+        first = note_of(self.module.get_playhead_position())
         self.assertIn("a save panel", first)
         self.assertIn("dismiss_dialog() cancels it", first)
         self.assertNotIn("click_dialog_button", first)
+
+    def test_plain_text_gets_the_note_on_top_and_errors_keep_their_first_line(self):
+        registry = sys.modules["splicekit_mcp.registry"]
+        self._stub(lambda m, p: {"pendingDialog": PENDING})
+        self.module.bridge.call("timeline.getState")
+        text = registry._with_pending_dialog_note("get_timeline_clips", "Sequence: QA\nItems: 2")
+        self.assertTrue(text.startswith("NOTE: Final Cut Pro is showing a pop-up"))
+        err = registry._with_pending_dialog_note("trim_clip", "Error: no such clip")
+        self.assertTrue(err.startswith("Error: no such clip"))
+        self.assertIn("NOTE: Final Cut Pro is showing a pop-up", err)
+        listing = registry._with_pending_dialog_note("browser_list_clips", '[{"name": "a"}]')
+        self.assertEqual(json.loads(listing), [{"name": "a"}])
 
     def test_detect_dialog_gets_no_note(self):
         self._stub(lambda m, p: {"hasDialog": True, "dialogCount": 1, "dialogs": [DIALOG],
@@ -174,13 +199,17 @@ class DialogToolTests(FakeBridgeMixin, unittest.TestCase):
     def test_detect_headline_has_the_list_and_checkboxes(self):
         dialog = {**DIALOG,
                   "textViews": [{"index": 0, "text": "Clip A.mov\nClip B.mov"}],
-                  "tables": [{"rows": ["Stabilization", "Optical Flow"]}],
+                  "tables": [{"rows": ["Stabilization", "Optical Flow"]},
+                             {"kind": "outline", "rows": [{"text": "Event A", "level": 0},
+                                                          {"text": "Clip 1", "level": 1}]}],
                   "checkboxes": [{"index": 0, "title": "Don't ask again", "checked": False}]}
         self._install_bridge({"hasDialog": True, "dialogCount": 1, "dialogs": [dialog]})
         head = self.module.detect_dialog().split("\n\n", 1)[0]
         self.assertIn("text: Clip A.mov", head)
         self.assertIn("Clip B.mov", head)
         self.assertIn("list: Stabilization; Optical Flow", head)
+        self.assertIn("list: Event A;   Clip 1", head)
+        self.assertNotIn("'level'", head)
         self.assertIn('checkboxes: 0 "Don\'t ask again" (off)', head)
 
     def test_detect_headline_names_a_titled_window(self):

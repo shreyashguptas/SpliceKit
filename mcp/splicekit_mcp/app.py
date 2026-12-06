@@ -115,10 +115,10 @@ PROJECTS / LIBRARY / BROWSER: open_project, create_project, create_event, create
 FCP'S UI: execute_menu_command(["Modify", "Balance Color"]), list_menus, toggle_panel,
   set_workspace, select_tool, get_viewer_zoom / set_viewer_zoom.
 POP-UPS: while FCP shows an alert, sheet or modal window, edits are refused with its text and
-  numbered buttons, and every other answer starts with "NOTE: Final Cut Pro is showing a
-  pop-up". Then detect_dialog (full text, buttons numbered with default/cancel marked, fields,
-  lists; image=True for a picture; answers from the window server when FCP's main thread is
-  busy) -> choose the answer yourself -> click_dialog_button(title or index; dialog_index for
+  numbered buttons, and every other answer names it: "NOTE: Final Cut Pro is showing a
+  pop-up" (the first line, or a "NOTE" field first in a JSON answer). Then detect_dialog
+  (full text, buttons numbered with default/cancel marked, fields, lists; image=True for a
+  picture; answers from the window server when FCP's main thread is busy) -> choose the answer yourself -> click_dialog_button(title or index; dialog_index for
   a pop-up other than the front one). fill_dialog_field / select_dialog_popup /
   toggle_dialog_checkbox / dismiss_dialog (presses Cancel only; save/open panels cannot be
   confirmed from the bridge). Nothing is answered for you.

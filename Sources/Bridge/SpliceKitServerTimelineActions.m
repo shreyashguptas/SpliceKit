@@ -214,6 +214,13 @@ NSDictionary *SpliceKit_makeFilePanelDialogPendingDictionary(NSString *action, N
     return out;
 }
 
+// New Project, New Event and New Library: the action is sent without waiting, so the
+// window it opens comes after the handler returns. Report what actually opened. This used
+// to say "a save/open file panel" every time, but New Project and New Event are sheets
+// (Project Name, In Event, Video...) that detect_dialog reads and fill_dialog_field /
+// click_dialog_button answer; only New Library is a Save panel. Watched from this (the
+// bridge) thread for up to 1.5 s; a main thread that stops answering is reported as the
+// file panel it most likely is.
 NSDictionary *SpliceKit_annotateCreateActionFilePanelPending(NSDictionary *result, NSString *action) {
     if (![result isKindOfClass:[NSDictionary class]]) return result;
     if (result[@"error"]) {
@@ -224,7 +231,23 @@ NSDictionary *SpliceKit_annotateCreateActionFilePanelPending(NSDictionary *resul
         }
         return result;
     }
-    return SpliceKit_makeFilePanelDialogPendingDictionary(action, result);
+    if ([NSThread isMainThread]) return SpliceKit_annotatePendingDialog(result, action);
+    __block NSDictionary *dialog = nil;
+    for (int i = 0; i < 15 && !dialog; i++) {
+        if (i > 0) [NSThread sleepForTimeInterval:0.1];
+        BOOL answered = SpliceKit_executeOnMainThreadWithTimeout(^{
+            @try { dialog = SpliceKit_blockingDialogsOnMain()[@"front"]; } @catch (NSException *e) {}
+        }, 1.0, NO);
+        if (!answered) return SpliceKit_makeFilePanelDialogPendingDictionary(action, result);
+    }
+    if (!dialog) {
+        NSMutableDictionary *out = [result mutableCopy];
+        out[@"note"] = [NSString stringWithFormat:@"Nothing opened within 1.5 s of %@; "
+            @"detect_dialog() shows the window when Final Cut Pro puts it up.", action ?: @"this action"];
+        return out;
+    }
+    // The pop-up is up now: the shared reader names it (fields, buttons, file panel or not).
+    return SpliceKit_annotatePendingDialog(result, action);
 }
 
 NSDictionary *SpliceKit_annotatePendingDialog(NSDictionary *result, NSString *action) {
@@ -252,10 +275,10 @@ NSDictionary *SpliceKit_annotatePendingDialog(NSDictionary *result, NSString *ac
         : (title.length > 0 ? [NSString stringWithFormat:@"\"%@\"", title] : @"");
     NSString *filePanelHint = [dialog[@"isFilePanel"] boolValue]
         ? @" Save/open panels cannot be confirmed from the bridge (only cancel: works); dismiss_dialog(action=\"cancel\") cancels. "
+          @"While one is up, main-thread bridge calls may time out; bridge_alive still responds."
         : @"";
     out[@"note"] = [NSString stringWithFormat:
         @"Final Cut Pro has a %@ open%@ after this action; nothing changes on the timeline until it is answered.%@ "
-        @"While a modal save/open panel is up, main-thread bridge calls may time out; bridge_alive still responds. "
         @"detect_dialog() shows its fields and buttons; fill_dialog_field / click_dialog_button / dismiss_dialog answer it.",
         dialog[@"type"], label.length ? [NSString stringWithFormat:@" (%@)", label] : @"", filePanelHint];
     SpliceKit_log(@"[Action] %@: a %@ is open afterwards (%@)", action, dialog[@"type"], label);

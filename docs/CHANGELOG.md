@@ -10,8 +10,10 @@ that this fork has removed.
 
 ### Final Cut Pro's pop-ups: noticed, read in full, pictured, answered as chosen
 - **You hear about a pop-up on the next call.** While Final Cut Pro shows an alert, sheet or
-  modal window, every answer carries `pendingDialog` and every MCP tool's text starts with
-  one `NOTE:` line naming the pop-up's text and buttons. An edit is still refused (it
+  modal window, every answer carries `pendingDialog` and every MCP tool's answer names the
+  pop-up's text and buttons: a `NOTE:` line on top of text, a `"NOTE"` field first in a JSON
+  answer (it still parses), after the first line of an error (which keeps its own first line,
+  and the stale-server notice is kept). An edit is still refused (it
   crashed FCP inside a modal loop), but the refusal now says what the pop-up says and lists
   its numbered buttons instead of "showing a modal dialog (NSPanel)".
 - **`detect_dialog` reads all of it.** An alert's exact message and informative text (read
@@ -21,7 +23,7 @@ that this fork has removed.
   and `isCancel`. SwiftUI content is reported as unreadable instead of as nothing.
   `detect_dialog(image=True)` returns a picture of each pop-up.
 - **The click tools find what `detect_dialog` finds, and number buttons the same way.** One
-  finder (modal, then sheets, a sheet on a sheet after its parent, then alert panels) and
+  finder (modal, then sheets, a sheet on a sheet before its parent, then alerts) and
   one collector serve every dialog tool (`Sources/Bridge/SpliceKitDialogReader.m`); before,
   `click_dialog_button(index=)` counted differently from the list and could press another
   button, and fill/checkbox/popup/dismiss looked in fewer places. Every action tool takes
@@ -39,6 +41,24 @@ that this fork has removed.
   held. A sheet on the modal window is now dialog 0, ahead of the window under it, and a
   Save/Open panel says that only cancelling it works from the bridge instead of listing no
   buttons. A click that closes its pop-up and edits nothing now returns in under a second.
+- **A tool window is not a pop-up.** The Keyword Editor, Background Tasks, HUDs and the
+  Viewer's overlays were counted as pop-ups, so a dialog tool could act on them and
+  `dismiss_dialog` could close the Keyword Editor. Only modal windows, sheets and alerts are
+  pop-ups now; `detect_dialog` lists tool windows under `otherWindows`. `dismiss_dialog`
+  never closes a window (closing a modal one left its modal session running): a pop-up with
+  no Cancel button is left open with its buttons listed.
+- **A press happens now or never.** A press that Final Cut Pro's main thread does not reach
+  within 2 s is called off, and one whose pop-up was answered at the Mac in the meantime is
+  skipped; either way the call says `pressed: false` instead of a late press landing on
+  whatever came next. A busy-path picture has its own file name, so a late write cannot
+  replace the picture of another answer. Outline rows (an event's clips) read as indented
+  text.
+- **New Project and New Event say what they opened.** `create_project` and `create_event`
+  reported "a modal save/open file panel" that only cancel could close, every time; Final
+  Cut Pro opens a sheet (Project Name, In Event, Starting Timecode; Event Name, Library)
+  that the dialog tools fill and answer. They now watch for what actually opens and
+  report it as `detect_dialog` reads it; a main thread that stops answering is still
+  reported as a file panel. The save-panel timeout warning is given only for a save panel.
 - **The picture shows the text.** When the window server gives no picture (no Screen
   Recording permission), the pop-up's views are drawn onto its own background colour; an
   alert's blurred backdrop used to come out transparent, and in Dark Mode its white text

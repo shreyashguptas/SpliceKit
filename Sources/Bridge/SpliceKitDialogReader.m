@@ -739,7 +739,7 @@ static BOOL SKD_isOverlay(NSWindow *window) {
     return NO;
 }
 
-NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutableArray *overlays) {
+NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutableArray *others) {
     NSMutableArray *out = [NSMutableArray array];
     NSMutableArray *seen = [NSMutableArray array];
     void (^add)(NSWindow *, NSString *, NSString *) = ^(NSWindow *w, NSString *type, NSString *parent) {
@@ -775,22 +775,32 @@ NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutable
             if ([windows indexOfObjectIdenticalTo:w] == NSNotFound) [windows addObject:w];
         }
 
-        // Sheets, and a sheet attached to a sheet right after its parent.
+        // Sheets. A sheet on a sheet is the one waiting for an answer (the one under it
+        // takes none until it goes), so the deepest of a chain comes first, as for the
+        // modal window's sheets above.
         for (NSWindow *w in windows) {
             @try {
                 if ([w isSheet]) continue;   // reached through its parent
-                NSWindow *parent = w;
+                NSMutableArray<NSWindow *> *chain = [NSMutableArray array];
                 NSWindow *sheet = [w attachedSheet];
                 for (int depth = 0; sheet && depth < 8; depth++) {
-                    if ([sheet isVisible]) add(sheet, @"sheet", [parent title] ?: @"");
-                    parent = sheet;
+                    [chain addObject:sheet];
                     sheet = [sheet attachedSheet];
+                }
+                for (NSInteger k = (NSInteger)chain.count - 1; k >= 0; k--) {
+                    NSWindow *one = chain[(NSUInteger)k];
+                    NSWindow *parent = k > 0 ? chain[(NSUInteger)k - 1] : w;
+                    if ([one isVisible]) add(one, @"sheet", [parent title] ?: @"");
                 }
             } @catch (NSException *e) {}
         }
         if (blockingOnly) return out;
 
-        // Alert and dialog panels that are neither modal nor sheets.
+        // Alerts that are neither modal nor sheets. Only an alert: Final Cut Pro's other
+        // panels (the Keyword Editor, the Background Tasks window, HUDs, progress and
+        // share windows that are not modal) are tool windows a person keeps open, not
+        // pop-ups waiting for an answer. The dialog tools must never press or close them;
+        // they are listed in `others` (with overlays) for detect_dialog to mention.
         for (NSWindow *window in windows) {
             @try {
                 if (![window isVisible]) continue;
@@ -798,29 +808,24 @@ NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutable
                 NSString *className = NSStringFromClass([window class]);
                 BOOL isAlert = SpliceKitDialog_alertForWindow(window) != nil ||
                                [className containsString:@"AlertPanel"];
+                if (isAlert && !SKD_isOverlay(window)) {
+                    add(window, @"alert", nil);
+                    continue;
+                }
+                if (!others) continue;
+                BOOL isOverlay = SKD_isOverlay(window);
                 BOOL isProgress = [className containsString:@"Progress"];
                 BOOL isShare = [className containsString:@"Share"];
-                BOOL isFCPDialog = [className hasPrefix:@"FF"] && (
+                BOOL isFCPPanel = [className hasPrefix:@"FF"] && (
                     [className containsString:@"Panel"] || [className containsString:@"Sheet"] ||
                     [className containsString:@"Alert"] || [className containsString:@"Dialog"] ||
                     [className containsString:@"Progress"] || [className containsString:@"Window"]);
-                BOOL hasReturnButton = NO;
-                if ([window isKindOfClass:[NSPanel class]] && ![window isSheet]) {
-                    for (NSView *v in SKD_subviews([window contentView])) {
-                        if ([v isKindOfClass:[NSButton class]] &&
-                            [[(NSButton *)v keyEquivalent] isEqualToString:@"\r"]) { hasReturnButton = YES; break; }
-                    }
-                }
-                if (!(isAlert || isProgress || isShare || isFCPDialog || hasReturnButton)) continue;
-                if (SKD_isOverlay(window)) {
-                    if (overlays) {
-                        [overlays addObject:@{@"title": [window title] ?: @"", @"class": className,
-                                              @"frame": NSStringFromRect([window frame])}];
-                    }
-                    continue;
-                }
-                add(window, isAlert || hasReturnButton ? @"alert"
-                            : (isProgress ? @"progress" : (isShare ? @"share" : @"panel")), nil);
+                BOOL isPanel = [window isKindOfClass:[NSPanel class]];
+                if (!(isOverlay || isProgress || isShare || isFCPPanel || isPanel)) continue;
+                [others addObject:@{@"title": [window title] ?: @"", @"class": className,
+                                    @"kind": isOverlay ? @"overlay"
+                                             : (isProgress ? @"progress" : (isShare ? @"share" : @"panel")),
+                                    @"frame": NSStringFromRect([window frame])}];
             } @catch (NSException *e) {}
         }
     } @catch (NSException *e) {}

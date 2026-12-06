@@ -71,14 +71,21 @@ class TestDialogSourcesUseTheReader(unittest.TestCase):
         # A button that opens another modal window (New… opens a Save panel) would run
         # that window's modal loop inside the bridge's main-thread call.
         text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServerDialogs.m").read_text()
-        helper = text[text.index("static void SpliceKit_dialogPressSoon("):]
+        helper = text[text.index("static NSMutableDictionary *SpliceKit_dialogPressSoon("):]
         helper = helper[:helper.index("\n}\n")]
         self.assertIn("CFRunLoopPerformBlock(main, kCFRunLoopCommonModes", helper)
+        # A press the settle gave up on never runs, nor one whose pop-up has gone.
+        self.assertIn('if ([token[@"cancelled"] boolValue]) return;', helper)
+        self.assertIn("[window isVisible]", helper)
+        settle = text[text.index("static void SpliceKit_dialogSettle("):]
+        settle = settle[:settle.index("\n}\n")]
+        self.assertIn('pressToken[@"cancelled"] = @YES', settle)
         for handler in ("SpliceKit_handleDialogClick", "SpliceKit_handleDialogDismiss"):
             start = text.index(f"NSDictionary *{handler}(NSDictionary *params) {{")
             end = text.find("\nNSDictionary *SpliceKit_handleDialog", start + 1)
             body = text[start:end if end > 0 else len(text)]
-            self.assertIn("SpliceKit_dialogPressSoon(target, callerOnMain)", body, handler)
+            self.assertIn("pressToken = SpliceKit_dialogPressSoon(target, callerOnMain)", body, handler)
+            self.assertIn("pressToken);", body, handler)   # handed to the settle
 
     def test_dispatcher_refusal_and_note_carry_the_dialog(self):
         text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServer.m").read_text()
@@ -87,6 +94,16 @@ class TestDialogSourcesUseTheReader(unittest.TestCase):
         self.assertIn('out[@"pendingDialog"]', text)
         # The busy-method refusal is kept.
         self.assertIn("SpliceKit_methodIsAllowedWhileBusy(method)", text)
+
+    def test_create_actions_report_what_opened(self):
+        # New Project and New Event are sheets the dialog tools answer; they used to be
+        # reported as a save/open file panel that only cancel could close.
+        text = (REPO_ROOT / "Sources" / "Bridge" / "SpliceKitServerTimelineActions.m").read_text()
+        fn = text[text.index("NSDictionary *SpliceKit_annotateCreateActionFilePanelPending("):]
+        fn = fn[:fn.index("\n}\n")]
+        self.assertIn("SpliceKit_blockingDialogsOnMain()", fn)
+        self.assertIn("return SpliceKit_annotatePendingDialog(result, action);", fn)
+        self.assertNotIn("return SpliceKit_makeFilePanelDialogPendingDictionary(action, result);\n}", fn + "\n}")
 
     def test_reader_is_built(self):
         sources = (REPO_ROOT / "Sources" / "SOURCES.txt").read_text().split()

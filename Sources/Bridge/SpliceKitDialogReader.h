@@ -12,18 +12,18 @@
 
 #import <AppKit/AppKit.h>
 
-// The pop-ups on screen, in a fixed order, front first:
-//   1. the app-modal window ([NSApp modalWindow], e.g. -[NSAlert runModal]),
-//   2. sheets, front window first, a sheet attached to a sheet right after its parent,
-//   3. (unless blockingOnly) other alert and dialog panels: windows whose delegate is an
-//      NSAlert, Final Cut Pro's FF*Panel/Sheet/Alert/Dialog/Progress/Window classes, share
-//      and progress windows, and NSPanels with a Return-key button.
-// Each entry is @{@"window": NSWindow, @"type": modal|sheet|alert|panel|progress|share,
-// @"parentWindow": title (sheets)}. Non-modal overlays (a class named *Overlay*, or a
-// window that ignores the mouse, such as FFOSCOverlayWindow) are not pop-ups; when
-// `overlays` is non-NULL they are added to it as {title, class, frame}.
+// The pop-ups on screen -- windows waiting for an answer -- in a fixed order, front first:
+//   1. the app-modal window's sheets, deepest first, then the app-modal window itself
+//      ([NSApp modalWindow], e.g. -[NSAlert runModal]),
+//   2. sheets, front window first, the deepest sheet of a chain before its parents,
+//   3. (unless blockingOnly) alerts that are neither: windows whose delegate is an NSAlert.
+// Each entry is @{@"window": NSWindow, @"type": modal|sheet|alert,
+// @"parentWindow": title (sheets)}. Final Cut Pro's other panels (the Keyword Editor,
+// Background Tasks, HUDs, non-modal progress or share windows) and overlays such as
+// FFOSCOverlayWindow are tool windows, not pop-ups: no dialog tool presses or closes them.
+// When `others` is non-NULL they are added to it as {title, class, kind, frame}.
 // blockingOnly = the modal window and sheets: what holds Final Cut Pro in a modal loop.
-NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutableArray *overlays);
+NSArray<NSDictionary *> *SpliceKitDialog_candidates(BOOL blockingOnly, NSMutableArray *others);
 
 // The candidate at `index` (nil/negative = 0, the front one), or nil with *error set.
 NSDictionary *SpliceKitDialog_candidateAtIndex(NSNumber *index, NSString **error);
