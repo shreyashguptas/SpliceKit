@@ -46,11 +46,13 @@ Bridge/SpliceKitServerCaptions.m
 Bridge/SpliceKitServerSceneDetect.m
 Bridge/SpliceKitServerEffects.m
 Bridge/SpliceKitServerTitles.m
+Bridge/SpliceKitServerLook.m
 Bridge/SpliceKitServerStabilize.m
 Bridge/SpliceKitServerRender.m
 Bridge/SpliceKitServerTransitions.m
 Bridge/SpliceKitServerDualTimeline.m
 Bridge/SpliceKitServerBrowser.m
+Bridge/SpliceKitServerOrganize.m
 Bridge/SpliceKitServerUI.m
 Bridge/SpliceKitServerInspector.m
 Bridge/SpliceKitServerMixer.m

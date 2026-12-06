@@ -99,6 +99,9 @@ EFFECTS, TRANSITIONS, COLOR (need a selection first): apply_effect, list_effects
 KEYFRAMES (by handle, no selection): set_keyframes(handle, property, [{time, value,
   interpolation}]) animates scale / position / rotation / anchor / opacity / crop / volume in the
   inspector's units at timeline seconds (one undo step), get_keyframes, clear_keyframes.
+GRADE AND FORMAT BY HANDLE (no selection; adds the effect if missing; one undo step each):
+  set_color_wheels, set_color_curves, apply_lut, set_spatial_conform(handle, "fit"|"fill"|"none"),
+  get_project_format, set_project_format(width, height) (e.g. 1080x1920 vertical).
 SPEED: timeline_destructive_action("retimeSlow50" | "retimeFast2x" | "retimeNormal" |
   "freezeFrame"...), direct_timeline_action retimeSetRate (any rate), set_playback_speed.
 AUDIO: get_audio_levels first (where is it loud, silent, at full scale; which cut jumps), then
@@ -130,7 +133,8 @@ EXPORT / EXCHANGE: export_xml, export_otio / import_otio (.otio, .fcpxml, .edl, 
   share_project, batch_export, export_captions_srt / export_captions_txt.
 PROJECTS / LIBRARY / BROWSER: open_project, create_project, create_event, create_library,
   get_active_libraries, browser_list_clips, import_media, dual_timeline_* (a second timeline
-  window).
+  window). Organise source clips by handle: add_keywords, remove_keywords, set_rating
+  (favorite / reject / none, whole clip or a range), set_clip_notes; find them with browser_search.
 FCP'S UI: execute_menu_command(["Modify", "Balance Color"]), list_menus, toggle_panel,
   set_workspace, select_tool, get_viewer_zoom / set_viewer_zoom.
 POP-UPS: while FCP shows an alert, sheet or modal window, edits are refused with its text and

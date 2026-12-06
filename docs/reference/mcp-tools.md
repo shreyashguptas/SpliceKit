@@ -514,7 +514,35 @@ The edit is a single paste, so `history_action("undo")` removes it in one step.
 - `get_active_libraries()` — the libraries open in FCP.
 - `is_library_updating()` — whether any library is being updated or saved.
 - `browser_list_clips(event="")` — what is in the browser: name, event, duration, handle,
-  and whether each row is a project.
+  and whether each row is a project; for clips also `keywords`, `keywordRanges`, `rating`
+  (favorite / reject / partly ... / mixed / none), `ratingRanges` and `notes`.
+
+### Keywords, ratings and notes
+
+By a browser clip's handle (`browser_list_clips`), no selection needed. Ranges are seconds
+from the clip's first frame; leave them out for the whole clip. Each change is one undo step.
+
+```
+add_keywords("obj_5", ["interview", "Ada"])                      # the whole clip
+add_keywords("obj_5", ["good take"], start_seconds=12, end_seconds=31)
+set_rating("obj_5", "favorite", start_seconds=12, end_seconds=31)
+set_rating("obj_7", "reject")
+set_clip_notes("obj_5", "Best answer at 0:14")
+browser_search(keywords=["interview"], rating="favorite", min_duration=5)
+remove_keywords("obj_5", ["Ada"])                                # or no keywords: all of them
+```
+
+- `add_keywords(handle, keywords, start_seconds=None, end_seconds=None, dry_run=False)` —
+  keyword ranges, as the Keyword Editor adds them; a new keyword becomes a Keyword Collection.
+- `remove_keywords(handle, keywords=[], start_seconds=None, end_seconds=None, dry_run=False)` —
+  the named keywords, or every keyword on the clip when none are named.
+- `set_rating(handle, rating="favorite" | "reject" | "none", start_seconds=None,
+  end_seconds=None, dry_run=False)` — Favorite, Reject or Unrate a clip or a range of it.
+- `set_clip_notes(handle, notes, dry_run=False)` — the clip's Notes; an empty string clears them.
+- `browser_search(text="", keywords=[], rating="", min_duration=None, max_duration=None,
+  event="")` — source clips whose name, notes or keywords contain `text`, that carry all of
+  `keywords`, with that rating (favorite, reject, none, hide_rejected), and within the length
+  limits. Read-only.
 
 ### Put a clip into a library, and take one back out
 ```
@@ -631,6 +659,44 @@ set_title_parameters("obj_9", text="Grace Hopper", font="Futura", bold=True, siz
   is checked first (unknown labels and menu options come back with the list); a keyframed
   parameter is left alone. One undo step, "Set Title Text" or "Edit Title" (or part of an
   open `begin_edit` group); undo, redo and undo again restore words, style and settings.
+
+### Color grading and format by handle
+
+By a timeline clip's handle (`get_timeline_clips`), no selection needed. The color tools add
+Final Cut Pro's own effect to the clip when it has none, and adding plus setting is one undo
+step; values left out keep what the clip has, and a keyframed value is refused. Each answer
+reads the values back from Final Cut Pro.
+
+```
+set_color_wheels("obj_12", shadows={"hue": 210, "amount": 0.15},
+                 highlights={"hue": 40, "amount": 0.1}, temperature=5600, saturation=0.1)
+set_color_curves("obj_12", luma=[[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]])
+apply_lut("obj_12", "/path/to/SLog3-to-709.cube", input_space="Rec. 709")
+set_project_format(1080, 1920)                  # vertical HD; frame_rate only while empty
+set_spatial_conform("obj_12", "fill")            # fill the new frame, crop the sides
+get_project_format()
+```
+
+- `set_color_wheels(handle, master, shadows, midtones, highlights, temperature, tint, hue,
+  saturation, dry_run)` — each wheel takes `{"hue": degrees, "amount": 0-1, "saturation":
+  -1..1, "brightness": -1..1}` (hue is the puck's direction, amount how far it is pushed,
+  0 = no cast; saturation and brightness 0 = unchanged). `temperature` Kelvin 2500-10000
+  (5000 neutral), `tint` -50..50, `hue` the global rotation in degrees, `saturation` a
+  shortcut for the master wheel's.
+- `set_color_curves(handle, luma, red, green, blue, dry_run)` — each curve as `[[x, y], ...]`
+  0-1 with x increasing; (0, 0) and (1, 1) are added when no point is at x = 0 or 1. A curve
+  you pass replaces that curve's points.
+- `apply_lut(handle, lut_path, input_space="", output_space="", dry_run=False)` — the Custom
+  LUT effect with that file. FCP reads LUTs from ~/Library/Application Support/ProApps/Custom
+  LUTs, so a file elsewhere is copied there first (the copy stays after an undo).
+  `input_space` / `output_space` pick the Convert menus by option text; the answer lists them.
+- `set_spatial_conform(handle, mode="fit" | "fill" | "none", dry_run=False)` — Video inspector
+  > Spatial Conform > Type.
+- `get_project_format()` — the open project's width, height, orientation, frame rate, color
+  space, render format, audio rate, and whether it is empty.
+- `set_project_format(width, height, frame_rate=None, dry_run=False)` — the open project's
+  resolution, e.g. 1080x1920 vertical; even pixel counts. A different frame rate is refused
+  once the project has clips (Final Cut Pro's rule). One undo step.
 
 ### Inspector properties
 ```

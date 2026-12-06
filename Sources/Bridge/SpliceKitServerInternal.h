@@ -345,6 +345,24 @@ NSDictionary *SpliceKit_handleMediaRemoveClip(NSDictionary *params);
 NSDictionary *SpliceKit_handleBrowserConnectClip(NSDictionary *params);
 NSDictionary *SpliceKit_handleBrowserPlaceClipEdit(NSDictionary *params);
 
+#pragma mark - Defined in SpliceKitServerLook.m
+
+NSDictionary *SpliceKit_handleColorSetWheels(NSDictionary *params);
+NSDictionary *SpliceKit_handleColorSetCurves(NSDictionary *params);
+NSDictionary *SpliceKit_handleColorApplyLUT(NSDictionary *params);
+NSDictionary *SpliceKit_handleClipSetSpatialConform(NSDictionary *params);
+NSDictionary *SpliceKit_handleProjectGetFormat(NSDictionary *params);
+NSDictionary *SpliceKit_handleProjectSetFormat(NSDictionary *params);
+
+#pragma mark - Defined in SpliceKitServerOrganize.m
+
+// Adds keywords, keywordRanges, rating, ratingRanges and notes to a browser.listClips row.
+void SpliceKit_organizeDescribeBrowserItem(id item, NSMutableDictionary *info);
+NSDictionary *SpliceKit_handleBrowserAddKeywords(NSDictionary *params);
+NSDictionary *SpliceKit_handleBrowserRemoveKeywords(NSDictionary *params);
+NSDictionary *SpliceKit_handleBrowserSetRating(NSDictionary *params);
+NSDictionary *SpliceKit_handleBrowserSetNotes(NSDictionary *params);
+
 #pragma mark - Defined in SpliceKitServerUI.m
 
 NSDictionary *SpliceKit_handleMenuList(NSDictionary *params);

@@ -20,6 +20,7 @@ from . import runtime  # noqa: F401
 from . import transcript  # noqa: F401
 from . import effects  # noqa: F401
 from . import titles  # noqa: F401
+from . import look  # noqa: F401
 from . import ui  # noqa: F401
 from . import mixer  # noqa: F401
 from . import projects  # noqa: F401
@@ -39,6 +40,7 @@ from . import montage  # noqa: F401
 from . import debug  # noqa: F401
 from . import direct_actions  # noqa: F401
 from . import browser  # noqa: F401
+from . import organize  # noqa: F401
 from . import captions  # noqa: F401
 from . import lua  # noqa: F401
 from . import plugins  # noqa: F401

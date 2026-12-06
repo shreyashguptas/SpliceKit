@@ -142,6 +142,10 @@ SK_RPC("titles.list", SpliceKit_handleTitlesList, @"safe", @"Installed titles an
 SK_RPC("titles.add", SpliceKit_handleTitlesAdd, @"destructive", @"Connects a title or generator at an exact time, length and lane, with its text and parameters, as one undo step.")
 SK_RPC("titles.getParameters", SpliceKit_handleTitlesGetParameters, @"safe", @"A title or generator's text fields and published parameters, by handle.")
 SK_RPC("titles.setParameters", SpliceKit_handleTitlesSetParameters, @"destructive", @"Changes a title or generator's text, text style and published parameters as one undo step.")
+SK_RPC("color.setWheels", SpliceKit_handleColorSetWheels, @"destructive", @"Sets a clip's Color Wheels (master/shadows/midtones/highlights hue, amount, saturation, brightness; temperature, tint, hue) by handle, adding the effect when missing; one undo step; returns the values read back.")
+SK_RPC("color.setCurves", SpliceKit_handleColorSetCurves, @"destructive", @"Sets a clip's Color Curves (luma/red/green/blue as [[x, y], ...] 0-1) by handle, adding the effect when missing; one undo step; returns the points read back.")
+SK_RPC("color.applyLUT", SpliceKit_handleColorApplyLUT, @"destructive", @"Applies a LUT file to a clip with Final Cut Pro's Custom LUT effect (copied into the Custom LUTs folder when not there), with optional input/output conversion; one undo step.")
+SK_RPC("clip.setSpatialConform", SpliceKit_handleClipSetSpatialConform, @"destructive", @"Sets a clip's Spatial Conform (fit, fill, none) by handle; one undo step.")
 SK_RPC("stabilize.subject", SpliceKit_handleSubjectStabilize, @"destructive", @"Tracks a subject and writes position keyframes on the selected clip.")
 
 // transitions.* namespace
@@ -158,7 +162,11 @@ SK_RPC("dualTimeline.close", SpliceKit_handleDualTimelineClose, @"state_dependen
 SK_RPC("dualTimeline.togglePanel", SpliceKit_handleDualTimelineTogglePanel, @"state_dependent", @"Shows or hides the dual-timeline panel.")
 
 // browser.* namespace
-SK_RPC("browser.listClips", SpliceKit_handleBrowserListClips, @"safe", @"Clips in the browser (the active library's event clips): name, event, duration, handle.")
+SK_RPC("browser.listClips", SpliceKit_handleBrowserListClips, @"safe", @"Clips in the browser (the active library's event clips): name, event, duration, handle; for clips also keywords, rating and notes.")
+SK_RPC("browser.addKeywords", SpliceKit_handleBrowserAddKeywords, @"destructive", @"Adds keywords to a browser clip by handle, to the whole clip or a range (startSeconds/endSeconds from its first frame); one undo step.")
+SK_RPC("browser.removeKeywords", SpliceKit_handleBrowserRemoveKeywords, @"destructive", @"Removes keywords (all when none are named) from a browser clip by handle, from the whole clip or a range; one undo step.")
+SK_RPC("browser.setRating", SpliceKit_handleBrowserSetRating, @"destructive", @"Rates a browser clip or a range of it Favorite, Reject or none (Unrate) by handle; one undo step.")
+SK_RPC("browser.setNotes", SpliceKit_handleBrowserSetNotes, @"destructive", @"Sets a browser clip's Notes by handle (empty clears them); one undo step.")
 SK_RPC("browser.appendClip", SpliceKit_handleBrowserAppendClip, @"destructive", @"browser.placeClip with edit=append: paste a browser clip at the end of the primary storyline (the effect of Append E).")
 SK_RPC("browser.insertClip", SpliceKit_handleBrowserInsertClip, @"destructive", @"browser.placeClip with edit=insert: paste a browser clip at the playhead (the effect of Insert W).")
 SK_RPC("browser.connectClip", SpliceKit_handleBrowserConnectClip, @"destructive", @"browser.placeClip with edit=connect: paste a browser clip as a connected clip at the playhead (the effect of Connect Q).")
@@ -221,6 +229,8 @@ SK_RPC("project.createLibrary", NULL, @"modal", @"Starts new library creation (m
 SK_RPC("project.open", SpliceKit_handleProjectOpen, @"state_dependent", @"Loads a project by name in the active library.")
 SK_RPC("project.rename", SpliceKit_handleProjectRename, @"destructive", @"Renames a project found by name (event optional), as one undo step; refuses a name another project in its event has.")
 SK_RPC("clip.rename", SpliceKit_handleClipRename, @"destructive", @"Renames a timeline or browser clip by handle, as one undo step.")
+SK_RPC("project.getFormat", SpliceKit_handleProjectGetFormat, @"safe", @"The open project's video format: width, height, frame rate, color space, audio rate, and whether it is empty.")
+SK_RPC("project.setFormat", SpliceKit_handleProjectSetFormat, @"destructive", @"Changes the open project's resolution (e.g. 1080x1920 vertical), and its frame rate only while the project is empty; one undo step; dryRun reports before/after.")
 
 // urlImport.* namespace
 SK_RPC("urlImport.start", SpliceKitURLImport_start, @"state_dependent", @"Begins a background URL import job.")

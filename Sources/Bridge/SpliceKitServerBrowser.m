@@ -184,6 +184,9 @@ NSDictionary *SpliceKit_handleBrowserListClips(NSDictionary *params) {
                         info[@"duration"] = SpliceKit_serializeCMTime(r.duration);
                     }
 
+                    // Keywords, rating and notes (SpliceKitServerOrganize.m), for clips only.
+                    if (![info[@"isProject"] boolValue]) SpliceKit_organizeDescribeBrowserItem(clip, info);
+
                     NSString *handle = SpliceKit_storeHandle(clip);
                     info[@"handle"] = handle;
                     [allClips addObject:info];

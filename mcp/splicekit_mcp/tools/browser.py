@@ -16,7 +16,11 @@ from .timeline_reads import _s3
 @splicekit_tool("browser_list_clips", READ, title="List Browser Clips")
 def browser_list_clips(event: str = "") -> str:
     """List what is in the browser (the active library's events): name, event, duration,
-    a handle, and whether each row is a project.
+    a handle, and whether each row is a project. Each source clip also carries its
+    keywords, keywordRanges, rating (favorite / reject / partly favorite / partly reject /
+    mixed / none), ratingRanges (seconds from the clip's first frame) and notes; change
+    them with add_keywords, remove_keywords, set_rating and set_clip_notes, and filter
+    them with browser_search.
 
     Use the handle with add_clip_to_timeline() to make an append, insert or connect edit
     from a clip or a range of it.

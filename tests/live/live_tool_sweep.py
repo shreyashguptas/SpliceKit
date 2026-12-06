@@ -369,6 +369,20 @@ CASES.update({
                                  expect=r"not a title or generator"),
     "set_title_parameters": Case(args={"handle": "$CONNECTED_CLIP", "text": "x"}, kind="read",
                                  expect=r"not a title or generator"),
+    # Color and format by handle. Adding the effect and setting it is one undo step named
+    # after the effect; the LUT and the project format are dry runs (a LUT file would be
+    # copied into ~/Library, and a format change re-renders the whole project).
+    "set_color_wheels": write(handle="$CONNECTED_CLIP", shadows={"hue": 210, "amount": 0.1},
+                              temperature=5600, require_undo=True, undo=("Color Wheels",),
+                              expect=r'"after"'),
+    "set_color_curves": write(handle="$CONNECTED_CLIP", luma=[[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]],
+                              require_undo=True, undo=("Color Curves",), expect=r'"after"'),
+    "apply_lut": read(handle="$CONNECTED_CLIP", lut_path="$TMP/missing.cube", dry_run=True,
+                      expect=r"No LUT file"),
+    "set_spatial_conform": write(handle="$CONNECTED_CLIP", mode="fill", require_undo=True,
+                                 undo=("Spatial Conform",), expect=r'"after": "fill"'),
+    "get_project_format": read(expect=r'"width"'),
+    "set_project_format": read(width=1080, height=1920, dry_run=True, expect=r"DRY RUN"),
     # The prelude selects the connected clip, so the effect lands on it.
     "apply_effect": write(name="Black & White", require_undo=True,
                           undo=("Add Effect", "Black & White", "Add Video Effect")),
@@ -413,6 +427,18 @@ CASES.update({
                                        "at_seconds": "$T_HOME"},
                                  kind="write", undo=("Paste", "Paste as Connected Clip"),
                                  require_undo=True, expect=r"verified"),
+    # Keywords, ratings and notes on the run's own source clip: dry runs, which still
+    # resolve the handle and the range in Final Cut Pro (the real edits are on the
+    # live-test checklist; their undo names are Final Cut Pro's own).
+    "add_keywords": Case(args={"handle": "$SOURCE_CLIP", "keywords": ["sweep"], "dry_run": True},
+                         kind="read", expect=r"DRY RUN"),
+    "remove_keywords": Case(args={"handle": "$SOURCE_CLIP", "keywords": ["sweep"], "dry_run": True},
+                            kind="read", expect=r"DRY RUN"),
+    "set_rating": Case(args={"handle": "$SOURCE_CLIP", "rating": "favorite", "start_seconds": 0.5,
+                             "end_seconds": 1.5, "dry_run": True}, kind="read", expect=r"DRY RUN"),
+    "set_clip_notes": Case(args={"handle": "$SOURCE_CLIP", "notes": "sweep", "dry_run": True},
+                           kind="read", expect=r"DRY RUN"),
+    "browser_search": read(rating="any", expect=r'"count"'),
     "browser_append_clip": Case(args={"handle": "$SOURCE_CLIP"}, kind="write",
                                 undo=("Append", "Paste", "Append to Storyline",
                                       "Connect to Primary Storyline"),
