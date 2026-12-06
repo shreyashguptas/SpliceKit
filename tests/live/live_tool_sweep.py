@@ -341,6 +341,23 @@ CASES.update({
                       require_undo=True),
     # Dry run only: a real move removes the storyline's transitions.
     "move_clips": read(handles="$SPINE_CLIP", dry_run=True, expect=r"DRY RUN|Nothing to move"),
+    # Precise edits. The trims run as dry runs (they still ask FCP's own limit check); a
+    # refusal that names the media handles or the missing neighbour is a correct answer.
+    "roll_edit": read(handle="$SPINE_CLIP", edge="end", delta_seconds=-0.5, dry_run=True,
+                      expect=r"DRY RUN|media|no clip|transition"),
+    "slip_clip": read(handle="$SPINE_CLIP", delta_seconds=0.5, dry_run=True,
+                      expect=r"DRY RUN|media"),
+    "slide_clip": read(handle="$SPINE_CLIP", delta_seconds=-0.5, dry_run=True,
+                       expect=r"DRY RUN|media|no clip|transition"),
+    "freeze_frame": write(at_seconds="$T_EDIT", duration_seconds=1.0, undo=("Freeze Frame",),
+                          require_undo=True, expect=r"Freeze frame OK"),
+    "speed_ramp": read(handle="$SPINE_CLIP", from_rate=1.0, to_rate=0.5, steps=3, dry_run=True,
+                       expect=r"DRY RUN|speed"),
+    "create_compound_clip": write(handles="$CONNECTED_CLIP", undo=("Create Compound Clip",),
+                                  require_undo=True, expect=r"Compound clip created"),
+    # The QA project has no multicam clip: both must say so rather than act on another clip.
+    "list_multicam_angles": read(handle="$SPINE_CLIP", expect=r"not a multicam clip|angle"),
+    "set_multicam_angle": read(handle="$SPINE_CLIP", angle=1, expect=r"not a multicam clip"),
     # Titles and generators. add_title lands a styled title at an exact time and lane as one
     # undo step; the read tools are pointed at the QA project's connected clip, which is
     # not a title, so they must say so rather than read some other clip.

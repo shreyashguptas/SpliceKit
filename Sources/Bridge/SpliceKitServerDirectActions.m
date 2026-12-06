@@ -408,6 +408,35 @@ NSDictionary *SpliceKit_handleDirectTimelineAction(NSDictionary *params) {
             };
             NSArray *items = SpliceKit_directActionCollection(getSelectedItems());
 
+            // handles: act on these clips instead of the current selection. They are made
+            // the selection first (as timeline.selectItems does), so the actions that read
+            // the timeline module's selection themselves see the same clips.
+            id rawHandles = params[@"handles"];
+            if ([rawHandles isKindOfClass:[NSArray class]] && [(NSArray *)rawHandles count] > 0) {
+                NSMutableArray *resolved = [NSMutableArray array];
+                NSMutableArray *rejected = [NSMutableArray array];
+                for (id raw in (NSArray *)rawHandles) {
+                    NSString *h = [raw isKindOfClass:[NSString class]] ? raw : [raw description];
+                    NSString *reason = nil;
+                    id clip = rootItem ? SpliceKit_handleResolveTimelineClip(h, rootItem, NULL, &reason) : nil;
+                    if (!clip) {
+                        [rejected addObject:@{@"handle": h ?: @"", @"reason": reason ?: @"not a clip in the active sequence"}];
+                        continue;
+                    }
+                    if (![resolved containsObject:clip]) [resolved addObject:clip];
+                }
+                if (rejected.count > 0) {
+                    result = @{@"error": @"some handles are not clips in the active sequence; nothing was changed",
+                               @"rejected": rejected};
+                    return;
+                }
+                if (!SpliceKit_handleSelectionApply(timeline, resolved, NULL)) {
+                    result = @{@"error": @"could not select the clips given by handles"};
+                    return;
+                }
+                items = resolved;
+            }
+
             // === Marker Operations ===
             // Markers are owned by the sequence, not the timeline module. The action
             // methods live on FFAnchoredSequence and take the marker object directly.

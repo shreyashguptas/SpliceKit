@@ -38,6 +38,7 @@ Bridge/SpliceKitServerTimelineActions.m
 Bridge/SpliceKitServerDirectActions.m
 Bridge/SpliceKitServerBatchEdits.m
 Bridge/SpliceKitServerEditing.m
+Bridge/SpliceKitServerPreciseEdits.m
 Bridge/SpliceKitServerClipInfo.m
 Bridge/SpliceKitServerShare.m
 Bridge/SpliceKitServerTranscript.m

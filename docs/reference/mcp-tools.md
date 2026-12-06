@@ -180,6 +180,15 @@ direct_timeline_action(action="alignToMusicMarkers")
 direct_timeline_action(action="duplicateCaptions", language="es", format_="SRT")
 ```
 
+#### By handle instead of the selection
+```
+direct_timeline_action(action="retimeReverse", handles=["obj_3"])          # reverse that clip
+direct_timeline_action(action="breakApartClipItems", handles=["obj_9"])    # break apart a compound clip
+```
+`handles` (a list, a JSON array or a comma-separated string) makes those clips the selection
+first, then runs the action on them. A handle that is not a clip in the open project refuses
+the whole call, with nothing changed.
+
 #### Raw selector fallback
 ```
 direct_timeline_action(selector="someTimelineModuleSelector:")   # sent to FFAnchoredTimelineModule with nil arguments
@@ -411,6 +420,56 @@ attached to. With neither `before` nor `after`, the clips go to the end. One cal
 "Shuffle Clips" in Edit > Undo; inside a `begin_edit` group it joins that group, so one undo
 reverts the whole group. Every transition on the primary storyline is removed by the move; the
 answer says how many, and undo brings them back. Undo with `history_action("undo")`.
+
+### Roll, slip and slide by an exact amount
+```
+roll_edit("obj_12", edge="end", delta_seconds=0.5, dry_run=True)  # plan: both clips, media handles, FCP's limit
+roll_edit("obj_12", edge="end", to_seconds=8.0)          # the edit after clip 12 moves to 8.0s
+slip_clip("obj_12", delta_seconds=1.0)                   # same place and length, 1s later in the source
+slide_clip("obj_12", delta_seconds=-0.5)                 # clip moves 0.5s earlier between its neighbours
+```
+These use Final Cut Pro's own Roll, Slip and Slide trims (the Trim tool), checked first against
+FCP's own limit:
+- **Roll** moves the edit point between a clip and its neighbour (`"end"` is the edit with the
+  next clip, `"start"` the edit with the previous one). One clip gets longer by exactly what
+  the other loses; nothing else moves.
+- **Slip** keeps the clip's place and length and moves its start and end in the source media
+  (+ shows later media).
+- **Slide** moves a primary-storyline clip between its neighbours: the previous clip's end
+  and the next clip's start adjust, and the project length is unchanged.
+
+A move the media cannot cover is refused with nothing changed. The error gives each clip's
+media handles (head and tail seconds) and what FCP allows. A transition on the edit point,
+or a missing neighbour, is refused too. Amounts are snapped to whole frames. Each call is
+one undo step ("Roll", "Slip" or "Slide"), or joins an open `begin_edit` group.
+
+### Freeze frame and speed ramp by handle
+```
+freeze_frame(handle="obj_12", at_seconds=14.0, duration_seconds=1.5)   # hold the frame at 14.0s for 1.5s
+freeze_frame(at_seconds=14.0, dry_run=True)                              # the spine clip at 14.0s; check only
+speed_ramp("obj_12", from_rate=1.0, to_rate=0.25, steps=4, dry_run=True) # 100%, 75%, 50%, 25%
+speed_ramp("obj_12", from_rate=0.5, to_rate=2.0)                         # 5 steps, ripple on
+direct_timeline_action(action="retimeReverse", handles=["obj_12"])       # reverse, by handle
+```
+`freeze_frame` inserts FCP's freeze frame at the exact frame and then trims it to
+`duration_seconds`; it returns the freeze frame's handle. `speed_ramp` splits the clip's
+content into `steps` equal parts, each at a constant speed. The speeds step evenly from
+`from_rate` to `to_rate` (1.0 = 100%, range 0.02-20), with FCP's speed transitions between
+them. The clip must be at one constant speed first. For a ramp to or from a stop, use
+`direct_timeline_action("retimeSpeedRamp", to_zero=True)`. Each call is one undo step.
+
+### Compound clips and multicam angles by handle
+```
+create_compound_clip(["obj_4", "obj_5", "obj_6"], name="Intro")  # one compound clip in their place
+list_multicam_angles("obj_8")                                     # angles: number, angle ID, name; active ones
+set_multicam_angle("obj_8", angle="Cam B")                        # whole clip to Cam B (video + audio)
+set_multicam_angle("obj_8", angle=2, at_seconds=31.0, audio=False) # cut at 31s, switch video only after it
+```
+- `create_compound_clip` replaces the clips, and the clips connected to them, with one
+  compound clip. It returns the new clip's handle and name.
+- `set_multicam_angle` takes an angle's name, its angle ID or its 1-based number. With
+  `at_seconds` it is FCP's Cut and Switch: the clip is cut there, and the part after the
+  cut switches. It reads the active angles back to confirm the switch.
 
 ### Add a source clip, or a range of it, to the timeline
 ```

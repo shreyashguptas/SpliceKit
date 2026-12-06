@@ -24,6 +24,7 @@ from . import ui  # noqa: F401
 from . import mixer  # noqa: F401
 from . import projects  # noqa: F401
 from . import edit  # noqa: F401
+from . import precise_edits  # noqa: F401
 from . import clip_info  # noqa: F401
 from . import audio_levels  # noqa: F401
 from . import loudness  # noqa: F401

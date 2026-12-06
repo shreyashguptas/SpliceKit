@@ -70,7 +70,10 @@ CUT: blade_at_times([...]) (many cuts, one call). One cut: seek_to_time(t) then
   timeline_destructive_action("blade").
 TRIM: trim_clip(handle, edge="start"|"end", to_seconds= or delta_seconds=, dry_run) -- FCP's
   ripple trim by handle, exact; the answer re-reads the clip. trimStart/trimEnd/trimToPlayhead
-  (destructive action) work on the selection at the playhead and are coarse.
+  (destructive action) work on the selection at the playhead and are coarse. Exact by handle
+  too: roll_edit (move an edit point, nothing else moves), slip_clip, slide_clip,
+  freeze_frame, speed_ramp, create_compound_clip, set_multicam_angle; reverse with
+  direct_timeline_action("retimeReverse", handles=[...]).
 MOVE: move_clips([handles], before= or after=, dry_run) -- reorder primary-storyline clips in
   one call (every clip in a new order = a full reorder); removes the storyline's transitions.
 TIMELINE RANGE (FCP's range selection in the timeline): set_timeline_range(start, end),
@@ -180,8 +183,8 @@ Re-run get_timeline_clips() if a handle comes back unresolved.
   select_clips, seek_to_time) over stepping the playhead frame by frame.
 - Color, retime and effects need a selection: select_clips([handle]) first. Titles do not:
   add_title / set_title_parameters work by handle.
-- Check what a change will do with dry_run=True (add_clip_to_timeline, trim_clip, move_clips,
-  add_title, set_title_parameters) before doing it.
+- Check what a change will do with dry_run=True (add_clip_to_timeline, trim_clip, roll_edit,
+  slip_clip, slide_clip, move_clips, add_title, set_title_parameters) before doing it.
 - After an edit, read the state back (get_timeline_clips) or look (capture_timeline); after a
   mistake, history_action("undo"). add_clip_to_timeline replaces the pasteboard.
 - "No active timeline module" / "No sequence in timeline" = no project open: open_project().

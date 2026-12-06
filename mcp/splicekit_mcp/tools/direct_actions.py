@@ -2,6 +2,7 @@
 
 from ..registry import DESTRUCTIVE, splicekit_tool
 from ..bridge import _err, _fmt, bridge
+from .edit import _parse_handle_list
 
 
 # ---------------------------------------------------------------------------
@@ -32,13 +33,16 @@ def direct_timeline_action(action: str = "", selector: str = "",
                            add_title: bool = True,
                            interpolation: str = "",
                            time: float = -1,
-                           store_result: bool = False) -> str:
+                           store_result: bool = False,
+                           handles: list[str] | str = "") -> str:
     """Call Flexo's parameterized action methods directly, with real arguments.
 
     More powerful than timeline_action() because these accept real parameters
     (rates, durations, flags) instead of just dispatching through the responder chain.
-    Most act on the selected clips; the retime presets that need a time (hold, blade
-    speed) use the playhead. In Final Cut Pro 12.3 most of these ``action*`` methods live
+    Most act on the selected clips, or on the clips named by ``handles`` (made the
+    selection first): ``direct_timeline_action("retimeReverse", handles=["obj_3"])``
+    reverses that clip. The retime presets that need a time (hold, blade speed) use the
+    playhead. In Final Cut Pro 12.3 most of these ``action*`` methods live
     on the sequence (FFAnchoredSequence), which is where they are sent; each is one undo
     step, as when Final Cut Pro's own command runs it.
 
@@ -177,6 +181,10 @@ def direct_timeline_action(action: str = "", selector: str = "",
 
         Misc:
             store_result: When True, retain a direct-action result object as a handle.
+            handles: Clip handles from get_timeline_clips() (list, JSON array or
+                comma-separated) to act on instead of the current selection; they become
+                the selection. A handle that is not a clip in the open project refuses
+                the whole call with nothing changed.
 
     Nudge amount (nudgeAnchoredItems, nudgeSpineItems): pass frames=N to move N whole
     frames, or amount=S to move S seconds. Omit both for a one-frame nudge.
@@ -184,6 +192,12 @@ def direct_timeline_action(action: str = "", selector: str = "",
     # Only include params that were explicitly set -- the bridge uses their
     # presence/absence to determine which ObjC selector variant to call
     params = {}
+    try:
+        handle_list = _parse_handle_list(handles)
+    except ValueError as e:
+        return f"Error: {e}"
+    if handle_list:
+        params["handles"] = handle_list
     if action:
         params["action"] = action
     if selector:
@@ -253,7 +267,11 @@ def direct_timeline_action(action: str = "", selector: str = "",
 
     r = bridge.call("timeline.directAction", **params)
     if _err(r):
-        return f"Error: {r.get('error', r)}"
+        lines = [f"Error: {r.get('error', r)}"]
+        for row in (r.get("rejected") or []) if isinstance(r, dict) else []:
+            if isinstance(row, dict):
+                lines.append(f"  {row.get('handle', '?')}: {row.get('reason', '')}")
+        return "\n".join(lines)
     if ignored_parameters and isinstance(r, dict):
         r = dict(r)
         r["ignoredParameters"] = ignored_parameters

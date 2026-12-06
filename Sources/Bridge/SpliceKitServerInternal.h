@@ -238,6 +238,17 @@ id SpliceKit_handleResolveTimelineClip(NSString *handle, id primaryObj,
                                        CMTimeRange *outRange,
                                        NSString **outError);
 
+#pragma mark - Defined in SpliceKitServerPreciseEdits.m
+
+NSDictionary *SpliceKit_handleTimelineRollEdit(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSlipClip(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSlideClip(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineFreezeFrame(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSpeedRamp(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineCreateCompoundClip(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineListMulticamAngles(NSDictionary *params);
+NSDictionary *SpliceKit_handleTimelineSetMulticamAngle(NSDictionary *params);
+
 #pragma mark - Defined in SpliceKitServerClipInfo.m
 
 id SpliceKit_clipInfoMediaComponentWithDepth(id item, int *outDepth);
