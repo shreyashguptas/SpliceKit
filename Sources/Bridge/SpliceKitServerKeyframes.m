@@ -583,6 +583,21 @@ static NSArray<NSValue *> *SKK_keyframeTimes(id channel) {
     return out;
 }
 
+// Remove every keyframe of a channel, bracketed by operationBegin / operationEnd on op
+// (the channel, or the compound point channel) as Final Cut Pro's own keyframe removal
+// is: without the bracket the removal is not recorded for undo and the render keeps
+// drawing the old animation.
+static BOOL SKK_removeAllKeyframesOn(id ch, id op) {
+    if (SKK_keyframeCount(ch) <= 0) return YES;
+    SKK_operation(op, YES);
+    @try {
+        SpliceKit_removeChannelKeyframes(ch);
+    } @finally {
+        SKK_operation(op, NO);
+    }
+    return SKK_keyframeCount(ch) <= 0;
+}
+
 static CMTime SKK_timeFromValue(NSValue *v) {
     CMTime t = {0, 0, 0, 0};
     [v getValue:&t];
@@ -828,7 +843,8 @@ NSDictionary *SpliceKit_handleKeyframesSet(NSDictionary *params) {
                 if (replace) {
                     for (id ch in t.channels) {
                         NSInteger n = SKK_keyframeCount(ch);
-                        if (n > 0 && SpliceKit_removeChannelKeyframes(ch)) removed += (NSUInteger)n;
+                        if (n <= 0) continue;
+                        if (SKK_removeAllKeyframesOn(ch, t.compound ?: ch)) removed += (NSUInteger)n;
                     }
                 }
                 for (NSDictionary *k in plan) {
@@ -837,19 +853,37 @@ NSDictionary *SpliceKit_handleKeyframesSet(NSDictionary *params) {
                     else [failures addObject:k[@"time"]];
                 }
                 // Holds: the same value again one frame before the next keyframe.
+                NSMutableArray *holdFrames = [NSMutableArray array];
                 for (NSUInteger i = 0; i + 1 < plan.count; i++) {
                     if (![plan[i][@"interpolation"] isEqualToString:@"hold"]) continue;
                     int64_t next = [plan[i + 1][@"frame"] longLongValue];
                     if (next - [plan[i][@"frame"] longLongValue] < 2) continue;
-                    if (SKK_writeKeyframe(t, SKK_localTimeForFrame(c, next - 1), [plan[i][@"value"] doubleValue])) holds++;
+                    if (SKK_writeKeyframe(t, SKK_localTimeForFrame(c, next - 1), [plan[i][@"value"] doubleValue])) {
+                        holds++;
+                        [holdFrames addObject:@(next - 1)];
+                    }
                 }
-                // Easing on each written keyframe (the segment that leaves it).
+                // Easing on each written keyframe (the segment that leaves it). A position or
+                // anchor keyframe is written on X, Y and Z together, so every axis of the
+                // point gets the same easing (otherwise the untouched axes keep FCP's default).
+                NSMutableArray *easeChannels = [NSMutableArray arrayWithArray:t.channels];
+                if (SKK_isPixelProperty(p) && t.compound) {
+                    for (NSString *axis in @[@"xChannel", @"yChannel", @"zChannel"]) {
+                        id ch = SKK_send(t.compound, axis);
+                        if (ch && ![easeChannels containsObject:ch]) [easeChannels addObject:ch];
+                    }
+                }
                 for (NSDictionary *k in plan) {
                     unsigned int speed = SKK_speedForInterpolation(k[@"interpolation"]);
                     CMTime lt = SKK_localTimeForFrame(c, [k[@"frame"] longLongValue]);
                     BOOL any = NO;
-                    for (id ch in t.channels) any = SKK_setSpeed(ch, lt, speed) || any;
+                    for (id ch in easeChannels) any = SKK_setSpeed(ch, lt, speed) || any;
                     if (any && speed != 1) eased++;
+                }
+                // The extra keyframe of a hold is a straight one-frame step to the next value.
+                for (NSNumber *frame in holdFrames) {
+                    CMTime lt = SKK_localTimeForFrame(c, frame.longLongValue);
+                    for (id ch in easeChannels) SKK_setSpeed(ch, lt, 1);
                 }
             } @finally {
                 if (opened) SpliceKit_keyframeActionEnd(c.clip, undoName);
@@ -920,7 +954,8 @@ NSDictionary *SpliceKit_handleKeyframesClear(NSDictionary *params) {
     BOOL all = [name.lowercaseString isEqualToString:@"all"];
     const SKKProperty *only = all ? NULL : SKK_propertyNamed(name);
     if (!all && !only) {
-        return @{@"error": [NSString stringWithFormat:@"property is required: one of %@, or \"all\"", SKK_propertyNamesList()]};
+        NSString *what = name.length ? [NSString stringWithFormat:@"Unknown property '%@'", name] : @"property is required";
+        return @{@"error": [NSString stringWithFormat:@"%@: one of %@, or \"all\"", what, SKK_propertyNamesList()]};
     }
     NSString *undoName = all ? @"Clear Keyframes" : [NSString stringWithFormat:@"Clear %@ Keyframes", @(only->name)];
     __block NSDictionary *result = nil;
@@ -953,21 +988,31 @@ NSDictionary *SpliceKit_handleKeyframesClear(NSDictionary *params) {
             if (total > 0) {
                 opened = SpliceKit_keyframeActionBegin(c.clip, undoName);
                 @try {
+                    // Count every channel first: removing one axis of a point can take the
+                    // other axes' keyframes with it, so each row reports what was there.
+                    NSMutableArray *rows = [NSMutableArray array];   // {channel, name, op, count}
                     for (SKKTarget *t in targets) {
-                        SKK_aboutToModify(t.stack);
                         for (NSUInteger i = 0; i < t.channels.count; i++) {
-                            NSInteger n = SKK_keyframeCount(t.channels[i]);
-                            if (n <= 0) continue;
-                            BOOL ok = SpliceKit_removeChannelKeyframes(t.channels[i]);
                             NSString *pname = @(t.property->name);
                             if (t.channels.count > 1) pname = [pname stringByAppendingString:[t.axes[i] uppercaseString]];
-                            [cleared addObject:@{@"property": pname, @"keyframesRemoved": @(ok ? n : 0), @"ok": @(ok)}];
+                            NSInteger n = SKK_keyframeCount(t.channels[i]);
+                            if (n <= 0) continue;
+                            [rows addObject:@[t.channels[i], pname, t.compound ?: t.channels[i], @(n), t.stack ?: [NSNull null]]];
                         }
                     }
                     for (id z in zChannels) {
-                        NSInteger n = SKK_keyframeCount(z);
-                        BOOL ok = SpliceKit_removeChannelKeyframes(z);
-                        [cleared addObject:@{@"property": @"z (position / anchor)", @"keyframesRemoved": @(ok ? n : 0), @"ok": @(ok)}];
+                        [rows addObject:@[z, @"z (position / anchor)", z, @(SKK_keyframeCount(z)), [NSNull null]]];
+                    }
+                    for (NSArray *row in rows) {
+                        if (row[4] != [NSNull null]) SKK_aboutToModify(row[4]);
+                    }
+                    for (NSArray *row in rows) {
+                        id ch = row[0];
+                        NSInteger n = [row[3] integerValue];
+                        BOOL ok = YES;
+                        if (SKK_keyframeCount(ch) > 0) ok = SKK_removeAllKeyframesOn(ch, row[2]);
+                        ok = ok && SKK_keyframeCount(ch) <= 0;
+                        [cleared addObject:@{@"property": row[1], @"keyframesRemoved": @(ok ? n : 0), @"ok": @(ok)}];
                     }
                 } @finally {
                     if (opened) SpliceKit_keyframeActionEnd(c.clip, undoName);

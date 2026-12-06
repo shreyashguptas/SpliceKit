@@ -434,7 +434,8 @@ FCP's own limit:
   next clip, `"start"` the edit with the previous one). One clip gets longer by exactly what
   the other loses; nothing else moves.
 - **Slip** keeps the clip's place and length and moves its start and end in the source media
-  (+ shows later media).
+  (+ shows later media). No other storyline clip moves; clips connected to it stay on the same
+  frames of its media, so they move by -delta on the timeline.
 - **Slide** moves a primary-storyline clip between its neighbours: the previous clip's end
   and the next clip's start adjust, and the project length is unchanged.
 
@@ -452,7 +453,8 @@ speed_ramp("obj_12", from_rate=0.5, to_rate=2.0)                         # 5 ste
 direct_timeline_action(action="retimeReverse", handles=["obj_12"])       # reverse, by handle
 ```
 `freeze_frame` inserts FCP's freeze frame at the exact frame and then trims it to
-`duration_seconds`; it returns the freeze frame's handle. `speed_ramp` splits the clip's
+`duration_seconds`; it returns the freeze frame's handle. The freeze replaces the held frame,
+so later clips ripple by `duration_seconds` minus one frame. `speed_ramp` splits the clip's
 content into `steps` equal parts, each at a constant speed. The speeds step evenly from
 `from_rate` to `to_rate` (1.0 = 100%, range 0.02-20), with FCP's speed transitions between
 them. The clip must be at one constant speed first. For a ramp to or from a stop, use
@@ -466,7 +468,7 @@ set_multicam_angle("obj_8", angle="Cam B")                        # whole clip t
 set_multicam_angle("obj_8", angle=2, at_seconds=31.0, audio=False) # cut at 31s, switch video only after it
 ```
 - `create_compound_clip` replaces the clips, and the clips connected to them, with one
-  compound clip. It returns the new clip's handle and name.
+  compound clip. It returns the new clip's handle and name. Gaps alone are refused.
 - `set_multicam_angle` takes an angle's name, its angle ID or its 1-based number. With
   `at_seconds` it is FCP's Cut and Switch: the clip is cut there, and the part after the
   cut switches. It reads the active angles back to confirm the switch.

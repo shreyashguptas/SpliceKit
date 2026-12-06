@@ -83,16 +83,35 @@ static NSArray *SKO_anchoredMarkers(id primary) {
     return out;
 }
 
-// {start, end} in seconds from the clip's first frame.
-static NSDictionary *SKO_rangeJSON(id marker, CMTimeRange clip) {
+// {start, end} in seconds from the clip's first frame. A marker's own unclippedRange is in
+// its local time (it always starts at 0) and holds its length; where it starts in the clip
+// is the start of the primaryObject's effectiveRangeOfObject: (whose duration can be the
+// whole clip's for a range FCP split, so it is not used).
+static NSDictionary *SKO_rangeJSON(id marker, id primary, CMTimeRange clip) {
     CMTimeRange r = SKO_rangeOf(marker, @"unclippedRange");
     if (r.duration.timescale <= 0) r = SKO_rangeOf(marker, @"clippedRange");
+    CMTimeRange placed = {{0, 0, 0, 0}, {0, 0, 0, 0}};
+    if (SpliceKit_tryReadTimelineRange(primary, marker, &placed)) {
+        r.start = placed.start;
+        if (r.duration.timescale <= 0) r.duration = placed.duration;
+    }
     double start = SpliceKit_secondsFromTime(r.start) - SpliceKit_secondsFromTime(clip.start);
     double end = start + SpliceKit_secondsFromTime(r.duration);
     return @{@"start": @(round(start * 1000.0) / 1000.0), @"end": @(round(end * 1000.0) / 1000.0)};
 }
 
 static NSString *SKO_ratingOfMarker(id marker) {
+    // Favorite and Reject are both FFAnchoredFavoriteMarker (type "favoriteMarker"); the
+    // marker's metadata says which: {category = favorite | reject}.
+    id metadata = SKO_send(marker, @"metadata");
+    if ([metadata isKindOfClass:[NSDictionary class]]) {
+        id category = ((NSDictionary *)metadata)[@"category"];
+        if ([category isKindOfClass:[NSString class]]) {
+            NSString *c = [(NSString *)category lowercaseString];
+            if ([c containsString:@"reject"] || [c containsString:@"hidden"]) return @"reject";
+            if ([c containsString:@"favorite"]) return @"favorite";
+        }
+    }
     NSString *cls = NSStringFromClass([marker class]) ?: @"";
     id type = SKO_send(marker, @"type");
     NSString *t = [type isKindOfClass:[NSString class]] ? [type lowercaseString] : @"";
@@ -134,7 +153,7 @@ void SpliceKit_organizeDescribeBrowserItem(id item, NSMutableDictionary *info) {
                 if (!names.count) names = SKO_strings(SKO_send(marker, @"markerKeywords"));
                 if (!names.count) continue;
                 [keywords addObjectsFromArray:names];
-                NSMutableDictionary *r = [SKO_rangeJSON(marker, clip) mutableCopy];
+                NSMutableDictionary *r = [SKO_rangeJSON(marker, primary, clip) mutableCopy];
                 r[@"keywords"] = names;
                 [keywordRanges addObject:r];
                 continue;
@@ -142,7 +161,7 @@ void SpliceKit_organizeDescribeBrowserItem(id item, NSMutableDictionary *info) {
             NSString *rating = SKO_ratingOfMarker(marker);
             if (!rating) continue;
             if ([rating isEqualToString:@"favorite"]) anyFavorite = YES; else anyReject = YES;
-            NSMutableDictionary *r = [SKO_rangeJSON(marker, clip) mutableCopy];
+            NSMutableDictionary *r = [SKO_rangeJSON(marker, primary, clip) mutableCopy];
             r[@"rating"] = rating;
             [ratingRanges addObject:r];
         }

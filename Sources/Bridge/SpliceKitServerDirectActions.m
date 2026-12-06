@@ -9,6 +9,15 @@
 #import "SpliceKitServerHandlers.h"
 #import "SpliceKitServerInternal.h"
 
+// "obj_9: not found; obj_12: a transition ..." for a refusal's message.
+static NSString *SKRejectedText(NSArray<NSDictionary *> *rejected) {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSDictionary *row in rejected) {
+        [parts addObject:[NSString stringWithFormat:@"%@: %@", row[@"handle"] ?: @"?", row[@"reason"] ?: @"rejected"]];
+    }
+    return [parts componentsJoinedByString:@"; "];
+}
+
 #pragma mark - Direct Flexo Action Methods (Parameterized)
 //
 // The actionMap above handles simple IBAction-style methods (void return, sender arg).
@@ -426,7 +435,8 @@ NSDictionary *SpliceKit_handleDirectTimelineAction(NSDictionary *params) {
                     if (![resolved containsObject:clip]) [resolved addObject:clip];
                 }
                 if (rejected.count > 0) {
-                    result = @{@"error": @"some handles are not clips in the active sequence; nothing was changed",
+                    // The bridge sends an error as {code, message}: the rejected handles go in the message.
+                    result = @{@"error": [NSString stringWithFormat:@"some handles are not clips in the active sequence; nothing was changed (%@)", SKRejectedText(rejected)],
                                @"rejected": rejected};
                     return;
                 }

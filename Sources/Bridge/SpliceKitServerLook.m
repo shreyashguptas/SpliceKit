@@ -192,6 +192,15 @@ static NSDictionary *SKL_runOnClip(NSDictionary *params, NSString *actionName, B
             NSString *error = nil;
             id clip = SKL_timelineClip(params[@"handle"], &error);
             if (!clip) { result = @{@"error": error}; return; }
+            // An audio-only clip (a collection of audio) still answers -videoEffects.
+            SEL hasVideoSel = NSSelectorFromString(@"hasVideo");
+            if ([clip respondsToSelector:hasVideoSel] && !((BOOL (*)(id, SEL))objc_msgSend)(clip, hasVideoSel)) {
+                BOOL gap = [NSStringFromClass([clip class]) containsString:@"Gap"];
+                result = @{@"error": [NSString stringWithFormat:@"%@ (%@) is %@: it has no picture for %@",
+                                      params[@"handle"], SpliceKit_displayNameForItem(clip) ?: @"",
+                                      gap ? @"a gap" : @"audio only", actionName]};
+                return;
+            }
             id stack = SKL_videoEffectStack(clip);
             if (!stack) {
                 result = @{@"error": [NSString stringWithFormat:@"%@ (%@) has no video effects: it is not a video clip",
@@ -217,7 +226,20 @@ static NSDictionary *SKL_runOnClip(NSDictionary *params, NSString *actionName, B
 
 #pragma mark - FxPlug parameters
 
+// The FxPlug effect that holds the parameters. A color effect added from the browser is an
+// FFInnerOuterCorrectionBaseEffect (the "..._wrapper" ID, with an optional mask) whose
+// parameters live on its -innerCorrection, a plain FFFxPlugEffect.
+static id SKL_paramEffect(id effect) {
+    SEL inner = NSSelectorFromString(@"innerCorrection");
+    if (effect && ![effect respondsToSelector:NSSelectorFromString(@"chChannelWithID:")] && [effect respondsToSelector:inner]) {
+        id fx = ((id (*)(id, SEL))objc_msgSend)(effect, inner);
+        if (fx) return fx;
+    }
+    return effect;
+}
+
 static id SKL_channel(id effect, unsigned paramID) {
+    effect = SKL_paramEffect(effect);
     SEL sel = NSSelectorFromString(@"chChannelWithID:");
     if (![effect respondsToSelector:sel]) return nil;
     return ((id (*)(id, SEL, unsigned))objc_msgSend)(effect, sel, paramID);
@@ -235,6 +257,7 @@ static id SKL_unarchiveIfData(id value) {
 }
 
 static id SKL_customValue(id effect, unsigned paramID) {
+    effect = SKL_paramEffect(effect);
     SEL sel = NSSelectorFromString(@"getCustomParameterValue:fromParm:");
     if (![effect respondsToSelector:sel]) return nil;
     __autoreleasing id value = nil;
@@ -243,6 +266,7 @@ static id SKL_customValue(id effect, unsigned paramID) {
 }
 
 static BOOL SKL_setCustomValue(id effect, unsigned paramID, id value) {
+    effect = SKL_paramEffect(effect);
     SEL sel = NSSelectorFromString(@"setCustomParameterValue:toParm:");
     if (![effect respondsToSelector:sel]) return NO;
     __block BOOL ok = NO;
@@ -765,9 +789,26 @@ static NSDictionary *SKL_lutRepositoryEntry(NSURL *directory, NSURL *fileURL, NS
         *error = @"PAELUTRepositoryController is not loaded: add any Custom LUT effect in Final Cut Pro once, then retry";
         return nil;
     }
-    typedef id (*SKLInitFn)(id __attribute__((ns_consumed)), SEL, id) __attribute__((ns_returns_retained));
-    id controller = ((SKLInitFn)objc_msgSend)([ctlClass alloc], NSSelectorFromString(@"initWithURL:"), directory);
-    if (!controller) { *error = @"Final Cut Pro could not open the Custom LUTs folder"; return nil; }
+    // One controller for the life of the process. Its PAERepository registers itself with
+    // NSFileCoordinator (which keeps it alive) and points back at the controller through an
+    // unretained delegate: a controller that is freed leaves that pointer dangling, and the
+    // next change in the Custom LUTs folder crashes Final Cut Pro in
+    // -[PAERepository presentedSubitemDidChangeAtURL:].
+    static id controller = nil;
+    static NSString *controllerPath = nil;
+    NSString *directoryPath = directory.path.stringByStandardizingPath;
+    if (!controller || ![controllerPath isEqualToString:directoryPath]) {
+        typedef id (*SKLInitFn)(id __attribute__((ns_consumed)), SEL, id) __attribute__((ns_returns_retained));
+        id created = ((SKLInitFn)objc_msgSend)([ctlClass alloc], NSSelectorFromString(@"initWithURL:"), directory);
+        if (!created) { *error = @"Final Cut Pro could not open the Custom LUTs folder"; return nil; }
+        if (controller) {
+            static NSMutableArray *retired = nil;   // never freed, for the reason above
+            if (!retired) retired = [NSMutableArray array];
+            [retired addObject:controller];
+        }
+        controller = created;
+        controllerPath = directoryPath;
+    }
     if ([controller respondsToSelector:NSSelectorFromString(@"reload")]) {
         ((void (*)(id, SEL))objc_msgSend)(controller, NSSelectorFromString(@"reload"));
     }
@@ -805,12 +846,23 @@ static NSDictionary *SKL_lutRepositoryEntry(NSURL *directory, NSURL *fileURL, NS
 
 // Puts the LUT in the Custom LUTs folder (where Final Cut Pro's "Choose Custom LUT..." copies
 // it), unless it is there already. Returns the URL inside the folder.
+// The LUT file extensions Final Cut Pro's Custom LUT effect reads.
+static NSArray<NSString *> *SKL_lutExtensions(void) {
+    return @[@"cube", @"mga", @"m3d", @"3dl", @"look", @"icc", @"icm"];
+}
+
 static NSURL *SKL_installLUTFile(NSString *path, NSURL *directory, BOOL dryRun, BOOL *copied, NSString **error) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSURL *source = [NSURL fileURLWithPath:path.stringByExpandingTildeInPath].URLByResolvingSymlinksInPath;
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:source.path isDirectory:&isDir] || isDir) {
         *error = [NSString stringWithFormat:@"No LUT file at %@", path];
+        return nil;
+    }
+    // Checked before anything is copied into the Custom LUTs folder.
+    if (![SKL_lutExtensions() containsObject:source.pathExtension.lowercaseString]) {
+        *error = [NSString stringWithFormat:@"%@ is not a LUT file Final Cut Pro reads: the Custom LUT effect takes .%@",
+                  source.lastPathComponent, [SKL_lutExtensions() componentsJoinedByString:@", ."]];
         return nil;
     }
     NSString *dirPath = directory.URLByResolvingSymlinksInPath.path.stringByStandardizingPath;
@@ -891,7 +943,13 @@ NSDictionary *SpliceKit_handleColorApplyLUT(NSDictionary *params) {
     return SKL_runOnClip(params, @"Custom LUT", dryRun, check, ^NSDictionary *(__unused id clip, id stack) {
         NSString *err = nil;
         NSDictionary *entry = SKL_lutRepositoryEntry(directory, installed, &err);
-        if (!entry) return @{@"error": err};
+        if (!entry) {
+            // Do not leave a file Final Cut Pro cannot read in its Custom LUTs folder.
+            if (copied && [[NSFileManager defaultManager] removeItemAtURL:installed error:nil]) {
+                err = [err stringByAppendingString:@" The copy put in the Custom LUTs folder was removed again."];
+            }
+            return @{@"error": err};
+        }
         BOOL added = NO;
         id effect = SKL_ensureEffect(stack, kSKLCustomLUTID, &added, &err);
         if (!effect) return @{@"error": err};
@@ -1053,7 +1111,9 @@ static NSDictionary *SKL_describeFormat(id sequence) {
     if ([renderFormat isKindOfClass:[NSString class]]) out[@"renderFormat"] = renderFormat;
     SEL rateSel = NSSelectorFromString(@"audioSampleRate");
     if ([sequence respondsToSelector:rateSel]) {
-        out[@"audioSampleRate"] = @(((int (*)(id, SEL))objc_msgSend)(sequence, rateSel));
+        // -[FFAnchoredSequence audioSampleRate] returns a double (Hz).
+        double hz = ((double (*)(id, SEL))objc_msgSend)(sequence, rateSel);
+        if (isfinite(hz) && hz > 0) out[@"audioSampleRate"] = @((long long)llround(hz));
     }
     id primary = SKL_send(sequence, @"primaryObject");
     SEL hasSel = NSSelectorFromString(@"hasContainedItems");
@@ -1135,7 +1195,7 @@ NSDictionary *SpliceKit_handleProjectSetFormat(NSDictionary *params) {
         !([rateRaw isKindOfClass:[NSString class]] && [(NSString *)rateRaw length] == 0);
     CMTime frame = {0, 0, 0, 0};
     if (wantRate && !SKL_parseRate(rateRaw, &frame)) {
-        return @{@"error": [NSString stringWithFormat:@"frameRate '%@' is not one Final Cut Pro offers: %@", rateRaw, SKL_rateList()]};
+        return @{@"error": [NSString stringWithFormat:@"The frame rate (frame_rate) '%@' is not one Final Cut Pro offers: %@", rateRaw, SKL_rateList()]};
     }
     BOOL dryRun = [params[@"dryRun"] boolValue];
 
@@ -1178,8 +1238,9 @@ NSDictionary *SpliceKit_handleProjectSetFormat(NSDictionary *params) {
                            @"before": before};
                 return;
             }
+            // FCP names the undo step itself (Edit > Undo Set VideoProps).
             result = @{@"status": @"ok", @"before": before, @"after": SKL_describeFormat(sequence),
-                       @"requested": requested};
+                       @"requested": requested, @"undoName": @"Set VideoProps"};
         } @catch (NSException *e) {
             result = @{@"error": [NSString stringWithFormat:@"Exception: %@", e.reason]};
         }

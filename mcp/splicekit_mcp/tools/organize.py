@@ -36,6 +36,8 @@ def _report(r, what: str) -> str:
         return f"Error: {_error_text(r.get('error', r))}"
     if r.get("status") == "dry_run":
         return f"DRY RUN -- nothing was changed.\n\n{_fmt(r)}"
+    if r.get("note") and r.get("before") == r.get("after"):
+        return f"Nothing to change ({r['note']}); no undo step was made.\n\n{_fmt(r)}"
     return f'{what}: done. One undo step: history_action("undo").\n\n{_fmt(r)}'
 
 

@@ -1,7 +1,7 @@
 """Tools: Flexo's parameterized timeline action methods."""
 
 from ..registry import DESTRUCTIVE, splicekit_tool
-from ..bridge import _err, _fmt, bridge
+from ..bridge import _err, _error_text, _fmt, bridge
 from .edit import _parse_handle_list
 
 
@@ -267,7 +267,7 @@ def direct_timeline_action(action: str = "", selector: str = "",
 
     r = bridge.call("timeline.directAction", **params)
     if _err(r):
-        lines = [f"Error: {r.get('error', r)}"]
+        lines = [f"Error: {_error_text(r.get('error', r))}"]
         for row in (r.get("rejected") or []) if isinstance(r, dict) else []:
             if isinstance(row, dict):
                 lines.append(f"  {row.get('handle', '?')}: {row.get('reason', '')}")

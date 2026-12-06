@@ -60,6 +60,15 @@
 
 #import "SpliceKitServerInternal.h"
 
+// "obj_9: not found; obj_12: a transition ..." for a refusal's message.
+static NSString *SKRejectedText(NSArray<NSDictionary *> *rejected) {
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSDictionary *row in rejected) {
+        [parts addObject:[NSString stringWithFormat:@"%@: %@", row[@"handle"] ?: @"?", row[@"reason"] ?: @"rejected"]];
+    }
+    return [parts componentsJoinedByString:@"; "];
+}
+
 #pragma mark - Shared helpers
 
 static const int kSKTrimCommandRipple = 1;
@@ -1103,8 +1112,14 @@ NSDictionary *SpliceKit_handleTimelineSpeedRamp(NSDictionary *params) {
                 @"fromRate": @(fromRate), @"toRate": @(toRate), @"steps": @(steps), @"ripple": @(ripple),
                 @"currentRate": @(speed), @"plan": plan,
                 @"before": SKPE_rangeDict(SKPE_seconds(clipAbs.start), beforeDur),
-                @"projectedDuration": @(expectedDuration),
+                @"projectedDuration": @(ripple ? expectedDuration : beforeDur),
             } mutableCopy];
+            if (!ripple) {
+                info[@"note"] = [NSString stringWithFormat:
+                    @"ripple off: the clip keeps its length (%.3fs) on the timeline; the step lengths in the plan "
+                    @"(%.3fs in all) are what the steps take with ripple on, so how much of its media the clip shows changes",
+                    beforeDur, expectedDuration];
+            }
             if (dryRun) { info[@"dryRun"] = @YES; result = info; return; }
 
             SEL rateSel = NSSelectorFromString(@"actionRetimeSetRatePreset:rate:ripple:allowVariableSpeedRetiming:objectsAndNewRanges:error:");
@@ -1226,8 +1241,17 @@ NSDictionary *SpliceKit_handleTimelineCreateCompoundClip(NSDictionary *params) {
                 [items addObject:item];
             }
             if (rejected.count > 0) {
-                result = @{@"error": @"some handles are not clips in the active sequence; nothing was changed",
+                // The bridge sends an error as {code, message}: the rejected handles go in the message.
+                result = @{@"error": [NSString stringWithFormat:@"some handles are not clips in the active sequence; nothing was changed (%@)", SKRejectedText(rejected)],
                            @"rejected": rejected};
+                return;
+            }
+
+            // FCP makes a compound clip of a lone gap too; nothing in it is worth one.
+            BOOL allGaps = items.count > 0;
+            for (id item in items) if (!SKPE_isGap(item)) { allGaps = NO; break; }
+            if (allGaps) {
+                result = @{@"error": @"only gaps were given; a compound clip needs at least one clip with content"};
                 return;
             }
 

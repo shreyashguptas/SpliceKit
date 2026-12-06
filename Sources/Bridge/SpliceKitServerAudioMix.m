@@ -103,7 +103,17 @@ NSDictionary *SpliceKit_handleAudioSetClipVolume(NSDictionary *params) {
                 id stack = SpliceKit_keyframeAudioStack(clip);
                 SEL about = NSSelectorFromString(@"aboutToModifyEffectStack");
                 if ([stack respondsToSelector:about]) ((void (*)(id, SEL))objc_msgSend)(stack, about);
-                if (keyTimes.count) removed = SpliceKit_removeChannelKeyframes(channel);
+                if (keyTimes.count) {
+                    // Bracketed like a keyframe write so the removal is recorded for undo.
+                    SEL beginOp = NSSelectorFromString(@"operationBegin"), endOp = NSSelectorFromString(@"operationEnd");
+                    BOOL bracket = [channel respondsToSelector:beginOp] && [channel respondsToSelector:endOp];
+                    if (bracket) ((void (*)(id, SEL))objc_msgSend)(channel, beginOp);
+                    @try {
+                        removed = SpliceKit_removeChannelKeyframes(channel);
+                    } @finally {
+                        if (bracket) ((void (*)(id, SEL))objc_msgSend)(channel, endOp);
+                    }
+                }
                 ok = SpliceKit_mixerSetStaticChannelValue(channel, linear);
             } @finally {
                 if (opened) SpliceKit_keyframeActionEnd(clip, undoName);
@@ -141,7 +151,7 @@ NSDictionary *SpliceKit_handleAudioSetFades(NSDictionary *params) {
     double fadeIn = 0, fadeOut = 0;
     NSString *argErr = SKA_fadeArg(params, @"fadeIn", &haveIn, &fadeIn) ?: SKA_fadeArg(params, @"fadeOut", &haveOut, &fadeOut);
     if (argErr) return @{@"error": argErr};
-    if (!haveIn && !haveOut) return @{@"error": @"Pass fadeIn and/or fadeOut in seconds (0 removes that fade)"};
+    if (!haveIn && !haveOut) return @{@"error": @"Give a fade-in and/or fade-out length in seconds (fade_in_seconds / fade_out_seconds; 0 removes that fade)"};
     BOOL dryRun = [params[@"dryRun"] boolValue];
     NSString *undoName = @"Audio Fades";
 
@@ -275,11 +285,11 @@ NSDictionary *SpliceKit_handleAudioDuck(NSDictionary *params) {
     double minGap = SKA_isNumber(params[@"minGapSeconds"]) ? [params[@"minGapSeconds"] doubleValue] : 0.5;
     double thresholdDb = SKA_isNumber(params[@"thresholdDb"]) ? [params[@"thresholdDb"] doubleValue] : -40.0;
     double minSpeech = SKA_isNumber(params[@"minSpeechSeconds"]) ? [params[@"minSpeechSeconds"] doubleValue] : 0.2;
-    if (!isfinite(amountDb) || amountDb >= 0 || amountDb < -96) return @{@"error": @"amountDb must be negative dB, -96 to below 0 (e.g. -12)"};
-    if (!isfinite(fade) || fade < 0 || fade > 5) return @{@"error": @"fadeSeconds must be 0-5"};
-    if (!isfinite(padding) || padding < 0 || padding > 5) return @{@"error": @"paddingSeconds must be 0-5"};
-    if (!isfinite(minGap) || minGap < 0 || minGap > 30) return @{@"error": @"minGapSeconds must be 0-30"};
-    if (!isfinite(thresholdDb) || thresholdDb > 0 || thresholdDb < -100) return @{@"error": @"thresholdDb must be -100 to 0"};
+    if (!isfinite(amountDb) || amountDb >= 0 || amountDb < -96) return @{@"error": @"The duck amount (amount_db) must be negative dB, -96 to below 0 (e.g. -12)"};
+    if (!isfinite(fade) || fade < 0 || fade > 5) return @{@"error": @"The ramp length (fade_seconds) must be 0-5 s"};
+    if (!isfinite(padding) || padding < 0 || padding > 5) return @{@"error": @"The padding around speech (padding_seconds) must be 0-5 s"};
+    if (!isfinite(minGap) || minGap < 0 || minGap > 30) return @{@"error": @"The gap that stays ducked (min_gap_seconds) must be 0-30 s"};
+    if (!isfinite(thresholdDb) || thresholdDb > 0 || thresholdDb < -100) return @{@"error": @"The speech level (threshold_db) must be -100 to 0 dB"};
     NSString *source = [params[@"source"] isKindOfClass:[NSString class]] ? [params[@"source"] lowercaseString] : @"auto";
     if (![@[@"auto", @"transcript", @"levels"] containsObject:source]) return @{@"error": @"source must be auto, transcript or levels"};
     BOOL dryRun = [params[@"dryRun"] boolValue];
@@ -419,12 +429,14 @@ NSDictionary *SpliceKit_handleAudioDuck(NSDictionary *params) {
     NSMutableArray *plans = [NSMutableArray array];
     for (NSDictionary *t in targets) {
         double cs = [t[@"start"] doubleValue], ce = [t[@"end"] doubleValue] - frame;
+        // Keyframes land on the clip's frame grid: plan (and report) the frame-snapped times.
+        double (^snap)(double) = ^double(double x) { return cs + round((x - cs) / frame) * frame; };
         NSMutableArray *pts = [NSMutableArray array];   // {time, kind: base|duck}
         NSMutableArray *tRanges = [NSMutableArray array];
         for (NSArray<NSNumber *> *r in ranges) {
-            double ds = fmax(r[0].doubleValue, cs), de = fmin(r[1].doubleValue, ce);
+            double ds = snap(fmax(r[0].doubleValue, cs)), de = snap(fmin(r[1].doubleValue, ce));
             if (de <= ds) continue;
-            double rampIn = fmax(cs, r[0].doubleValue - fade), rampOut = fmin(ce, r[1].doubleValue + fade);
+            double rampIn = snap(fmax(cs, r[0].doubleValue - fade)), rampOut = snap(fmin(ce, r[1].doubleValue + fade));
             if (rampIn < ds - frame / 2) [pts addObject:@{@"time": @(rampIn), @"kind": @"base"}];
             [pts addObject:@{@"time": @(ds), @"kind": @"duck"}];
             [pts addObject:@{@"time": @(de), @"kind": @"duck"}];
@@ -588,10 +600,12 @@ static BOOL SKA_fromPercent(NSString *converter, int percent, double *out) {
     @try { *out = ((double (*)(Class, SEL, int))objc_msgSend)(mgrClass, s, percent); return YES; } @catch (NSException *e) { return NO; }
 }
 
+// FCP's hum frequency codes: 7 = 50 Hz, 6 = 60 Hz (as its FCPXML export and import map
+// them: <adjust-humReduction frequency="50"> <-> 7).
 static NSString *SKA_humName(int f) {
     switch (f) {
-        case 6: return @"50Hz";
-        case 7: return @"60Hz";
+        case 7: return @"50Hz";
+        case 6: return @"60Hz";
         default: return f < 0 ? @"unknown" : [NSString stringWithFormat:@"code %d", f];
     }
 }
@@ -667,8 +681,8 @@ NSDictionary *SpliceKit_handleAudioSetEnhancements(NSDictionary *params) {
         NSString *s = [v isKindOfClass:[NSString class]] ? [[[v lowercaseString] stringByReplacingOccurrencesOfString:@" " withString:@""] copy] : nil;
         if (SKA_isBool(v) && ![v boolValue]) s = @"off";
         if ([s isEqualToString:@"off"] || [s isEqualToString:@"none"]) { haveHum = YES; humOn = NO; }
-        else if ([s isEqualToString:@"50hz"] || [s isEqualToString:@"50"]) { haveHum = YES; humOn = YES; humCode = 6; }
-        else if ([s isEqualToString:@"60hz"] || [s isEqualToString:@"60"]) { haveHum = YES; humOn = YES; humCode = 7; }
+        else if ([s isEqualToString:@"50hz"] || [s isEqualToString:@"50"]) { haveHum = YES; humOn = YES; humCode = 7; }
+        else if ([s isEqualToString:@"60hz"] || [s isEqualToString:@"60"]) { haveHum = YES; humOn = YES; humCode = 6; }
         else return @{@"error": @"humRemoval must be \"off\", \"50Hz\" or \"60Hz\""};
     }
     BOOL anyChange = loud.given || noise.given || voice.given || haveHum;

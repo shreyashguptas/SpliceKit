@@ -9,7 +9,7 @@ changes.
 """
 
 from ..registry import DESTRUCTIVE, READ, splicekit_tool
-from ..bridge import _err, bridge
+from ..bridge import _err, _error_text, bridge
 from .edit import _parse_handle_list, _trim_range_line
 
 
@@ -51,7 +51,7 @@ def _refusal(r) -> str | None:
     """A validation refusal (no status) renders as one error with what context came back."""
     if not (_err(r) and "status" not in r):
         return None
-    lines = [f"Error: {r.get('error', r)}"]
+    lines = [f"Error: {_error_text(r.get('error', r))}"]
     for key, label in (("left", "left clip"), ("right", "right clip"), ("previous", "previous clip"),
                        ("next", "next clip")):
         side = r.get(key)
@@ -151,7 +151,9 @@ def slip_clip(handle: str, delta_seconds: float, dry_run: bool = False) -> str:
     The clip keeps its position and duration on the timeline; its start and end
     points in the source media both move by delta_seconds. Positive shows later
     material (the source range moves later), negative shows earlier material.
-    Nothing else on the timeline moves.
+    No other storyline clip moves; clips connected to this one stay attached to the
+    same frames of its media, so they move by -delta_seconds on the timeline (as in
+    Final Cut Pro's own Slip).
 
     Args:
         handle: the clip's handle from get_timeline_clips().
@@ -254,7 +256,9 @@ def freeze_frame(handle: str = "", at_seconds: float | None = None,
     """Add a freeze frame of a clip at an exact time, with an exact length (FCP: Add Freeze Frame).
 
     The frame at at_seconds is held for duration_seconds: on the primary storyline
-    the clip is cut there and the freeze frame inserted (later clips ripple later);
+    the clip is cut there and the freeze frame inserted in place of that frame (the
+    clip resumes on the next frame, as Final Cut Pro's own Add Freeze Frame does, so
+    later clips ripple later by duration_seconds minus one frame);
     FCP adds it with its default length (Editing settings), which is then trimmed to
     duration_seconds. No selection or playhead move is needed.
 
@@ -405,7 +409,7 @@ def create_compound_clip(handles: list[str] | str, name: str = "") -> str:
         params["name"] = name.strip()
     r = bridge.call("timeline.createCompoundClip", **params)
     if _err(r):
-        lines = [f"Error: {r.get('error', r)}"]
+        lines = [f"Error: {_error_text(r.get('error', r))}"]
         for row in r.get("rejected") or []:
             if isinstance(row, dict):
                 lines.append(f"  {row.get('handle', '?')}: {row.get('reason', '')}")
@@ -446,7 +450,7 @@ def list_multicam_angles(handle: str) -> str:
         return "Error: handle is required (get it from get_timeline_clips())"
     r = bridge.call("timeline.listMulticamAngles", handle=handle)
     if _err(r):
-        return f"Error: {r.get('error', r)}"
+        return f"Error: {_error_text(r.get('error', r))}"
     angles = r.get("angles") or []
     lines = [f"Multicam clip '{r.get('name', '')}' ({r.get('handle', handle)}): "
              f"{r.get('angleCount', len(angles))} angle(s)"]
@@ -495,7 +499,7 @@ def set_multicam_angle(handle: str, angle: str | int, at_seconds: float | None =
         params["atSeconds"] = float(at_seconds)
     r = bridge.call("timeline.setMulticamAngle", **params)
     if _err(r):
-        lines = [f"Error: {r.get('error', r)}"]
+        lines = [f"Error: {_error_text(r.get('error', r))}"]
         if r.get("angles"):
             lines.append("  angles: " + ", ".join(
                 f"{a.get('index', '?')}. {_angle_name(a)}" for a in r["angles"] if isinstance(a, dict)))
